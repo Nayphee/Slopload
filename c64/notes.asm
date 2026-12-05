@@ -55,9 +55,13 @@ txtpage = 23                    ; a chapter's lines on a page
         incasm "noteshd.asm"    ; (tx_head: tools/c64build.py)
 
 ; ------------------------------------------------------------
-; main  the list read from the drive it was loaded from, then the menu
+; main  the border and the background black, the list read from the
+; drive it was loaded from, then the menu
 ; ------------------------------------------------------------
-main    lda $ba                 ; the drive last used: where it came from
+main    lda #0                  ; black, as the other tools
+        sta $d020
+        sta $d021
+        lda $ba                 ; the drive last used: where it came from
         cmp #8
         bcs @d
         lda #8

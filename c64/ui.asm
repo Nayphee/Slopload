@@ -323,7 +323,11 @@ propts  lda opt_gopt
         beq @r
         ldx #<tx_pcnt
         ldy #>tx_pcnt
-        lda #32
+        bit opt_gopt            ; (the time: bit 7 with it)
+        bpl @b
+        ldx #<tx_ptim
+        ldy #>tx_ptim
+@b      lda #32
         jmp prroom
 @r      rts
 prroom  stx p3                  ; the text at x/y, if the cursor is at
@@ -769,11 +773,15 @@ askopt  lda gbord
         jsr asknum
         bcs @x
         cmp #2
-        bne @x
-        lda opt_gopt
-        ora #8                  ; 2: bit 3 (-countdown)
+        bcc @x
+        cmp #4
+        bcs @x
+        tax                     ; 2: bit 3 (-countdown); 3: bit 7 with it
+        lda gcbits-2,x          ; (-timeleft: the time still to load)
+        ora opt_gopt
         sta opt_gopt
 @x      jmp askms
+gcbits  byte 8,$88
 
 ; askms  with a module and a tune: when the tune starts: 1 before the
 ; modules load (the default: the show module plays it while they do), 2
@@ -818,7 +826,7 @@ q_gend2 text "  2 when space is pressed",13,0
 q_gend3 text "  3 when the game ends",13,0
 q_which text "which [",0
 q_gcnt  text 13,"the number by the module's loading bar:",13,"  1 the percent loaded",13
-        text "  2 the blocks still to load",13,"which [",0
+        text "  2 the blocks still to load",13,"  3 the time to load",13,"which [",0
 tx_reading text "reading it...",13,0
 
 ; 5  the music: a .slm (0: none); a .sid is refused: SID-SLM makes one
@@ -1470,6 +1478,7 @@ tx_pend text " +end",0
 tx_plate text " +second",0
 tx_pmod text " +module",0
 tx_pcnt text " +blocks",0
+tx_ptim text " +time",0
 
 ; @  a drive's directory and its commands (the command channel), until
 ; return alone

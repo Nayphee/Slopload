@@ -231,7 +231,7 @@ chhead  lda chainon
         and #$2c
         beq @b4
         lda bhdr+28
-        and #$d5
+        and #$55
         ora opt_gopt
         sta bhdr+28
 @b4     lda muse                ; (the tune playing on, unless it starts

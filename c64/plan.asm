@@ -198,23 +198,131 @@ nhand   = ndrawb+1              ; ... and the module's after them: its player ha
 ;   uses: a, x, y, p1
 liveblk lda opt_show
         cmp #1
-        bne @x
+        bne lbx
         lda totlive
         ldx totlive+1
         jsr nblocks
         ldy chainon             ; a chain: the second counts the program's,
-        beq @h                  ; the first the second's
+        beq lbput               ; the first the second's
         sta bhdr+26
         lda nchain
         ldx nchain+1
         jsr nblocks
-@h      ldy gppl                ; (the header: the main part's start)
+lbput   ldy gppl                ; (the header: the main part's start)
         sty p1
         ldy gpph
         sty p1+1
         ldy #26
         jmp hput
-@x      rts
+lbx     rts
+
+; ------------------------------------------------------------
+; timepass  the count as time (opt_gopt bit 7): the seconds the program's
+; blocks that load while the module runs take on this tape, 255 at the
+; most, into the header of the module that counts them (+26: the
+; module's, a chain's second's). Each of those blocks is read and its
+; coding chosen once more for it, before anything is written: its
+; body's cycles (ccyc) and what a block has besides (tkc: its pilot,
+; sync and header, and a trailer or the bridge), summed; the sum / 65536
+; / 15 is the seconds
+; rdstart  the blocks from the first: the program file opened at its first
+; block when one is read (a: 0)
+rdstart lda #$ff
+        sta rdpos
+        sta rdpos+1
+        lda #0
+        sta blk
+        rts
+
+;   out:  c set on an error (said)
+; ------------------------------------------------------------
+timepass
+        bit opt_gopt
+        bmi @go
+        clc
+        rts
+@go     ldx #<tx_ana
+        ldy #>tx_ana
+        jsr print
+        jsr rdstart
+        ldx #3
+@z      sta tsum,x
+        dex
+        bpl @z
+@b      ldx blk
+        cpx nblk
+        bcs @end
+        lda bsrc,x
+        cmp #1
+        bne @n
+        lda #'.'
+        jsr chrout
+        jsr getblk
+        bcs @e
+        jsr fast
+        jsr anablk
+        jsr slow
+        bcs @e
+        clc
+        ldx #0
+@a      lda tsum,x
+        adc ccyc,x
+        sta tsum,x
+        inx
+        txa
+        and #3
+        bne @a
+        lda opt_cont            ; (0, or 1: in one go)
+        asl a
+        asl a
+        tay
+        ldx #0
+@k      lda tsum,x
+        adc tkc,y
+        sta tsum,x
+        iny
+        inx
+        txa
+        and #3
+        bne @k
+        ldx blk                 ; the last that loads while it runs
+        lda bfl,x
+        and #f_mainend
+        bne @end
+@n      inc blk
+        bne @b
+@end    jsr @cl
+        ldx #0                  ; the sum / 65536, 15s out of it (past 255: 255)
+@d      sec
+        lda tsum+2
+        sbc #15
+        tay
+        lda tsum+3
+        sbc #0
+        bcc @dn
+        sta tsum+3
+        sty tsum+2
+        inx
+        bne @d
+        dex
+@dn     txa
+        ldy chainon             ; (a chain: the second counts the program's)
+        beq @h
+        sta bhdr+26
+        clc
+        rts
+@h      clc                     ; (hput keeps the flags)
+        jmp lbput
+@e      sec
+@cl     php
+        lda #13
+        jsr chrout
+        jsr closeprg
+        plp
+        rts
+tsum    byte 0,0,0,0
+tkc     byte $84,$6b,$09,0      ; a block at a time: 0.5 s of pilot, 0.1 s of trailer, 262 h
+        byte $2c,$a5,$01,0      ; in one go: 0.08 s of pilot, 290 h
 
 ; underio  f_underio for every block storing into $d000-$dfff (the core
 ; banks the i/o out for it)
@@ -1304,11 +1412,7 @@ tapsize ldx #<tx_ana
         ldy #>tx_ana
         jsr print
         jsr tapbase
-        lda #$ff                ; (the program file: opened at its first block)
-        sta rdpos
-        sta rdpos+1
-        lda #0
-        sta blk
+        jsr rdstart
 @b      lda blk
         cmp nblk
         bcs @x

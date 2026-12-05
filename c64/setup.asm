@@ -1902,7 +1902,7 @@ prgame  jsr gclaims             ; lmcl (a chain's second's too)
         and #$2c                ; -countdown), for a module that keeps them
         beq @k                  ; (its +27); the rest of the byte as its
         pla                     ; file has it
-        and #$d5
+        and #$55                ; (bit 7 with them: the count as time)
         ldx chainon             ; (a chain's first: none of them)
         bne @c1
         ora opt_gopt

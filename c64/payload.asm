@@ -295,7 +295,7 @@ pl_sw
         byte $00,$00,$00,$00,$00,$00,$00,$00
 
 ; the menu's top line: the release (VERSION)
-tx_head text 147,5,"        ",159,"*** ",5,"slopload 0.19.1",159," ***",13,152,0
+tx_head text 147,5,"        ",159,"*** ",5,"slopload 0.20.0",159," ***",13,152,0
 
 ; stage 1's data block, its header part, the core
 pl_s1blk

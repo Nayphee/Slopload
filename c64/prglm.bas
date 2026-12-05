@@ -1,6 +1,6 @@
 100 rem prg-lm: a loader module (.lm) from the programs an assembler wrote
 110 dim g%(999),pa(3),pn(3),pd(3),qd(3),f$(3),l$(3),ha(31),hb(31)
-120 z$=chr$(0):h$="0123456789abcdef"
+120 z$=chr$(0):h$="0123456789abcdef":poke 53280,0:poke 53281,0
 130 print"{clr}{cyn}             *** {wht}prg-lm{cyn} ***"
 140 print"{gry1}  a program (.prg) to a loader module{grn}":print
 150 rem what to read: the main part, then up to three more

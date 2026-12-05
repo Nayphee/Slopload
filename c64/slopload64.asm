@@ -209,8 +209,10 @@ master  jsr mkcore
         lda #$0f                ; (then the core ends on the bridge)
         sta coreb+1025
         jsr tables
+        bcs @tx
+        jsr timepass            ; (the count as time: the seconds, first)
         bcc @t
-        rts
+@tx     rts
 @t      jsr mkfirst             ; the sections: KERNAL file and core
         lda xmem
         beq @nx
@@ -313,11 +315,7 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
         sta xsecp+1
         jsr xinit
         jsr tapbase
-        lda #$ff                ; (the program file: opened at its first block)
-        sta rdpos
-        sta rdpos+1
-        lda #0
-        sta blk
+        jsr rdstart
 @b      lda blk
         cmp nblk
         bcs @all
@@ -411,11 +409,7 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
 ; blocks  every block: read, coded and laid out (the motor stopped), then
 ; written; a .tap file's codings were chosen while sizing it
 ; ------------------------------------------------------------
-blocks  lda #0
-        sta blk
-        lda #$ff                ; (the program file: opened at its first block)
-        sta rdpos
-        sta rdpos+1
+blocks  jsr rdstart
 @b      lda blk
         cmp nblk
         bcs @x
