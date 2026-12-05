@@ -6,6 +6,7 @@ c_barl = 105
 c_barr = 106
 c_digit0 = 48
 c_pct = 37
+c_colon = 58
 c_ball = 107
 
 tx_title

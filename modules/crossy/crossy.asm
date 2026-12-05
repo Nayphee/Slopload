@@ -174,8 +174,8 @@ ej0 = $6c                       ; ... and its lane
 dbg_space = $8e                 ; debug: non-zero presses space once loaded
 dbg_auto = $8f                  ; debug: non-zero plays by itself
 
-*=mb+$08e0                         ; (past $c000-$c92a: SlopLoad's player there, the effects beside it;
-                                ; the low part ends at $cfe8 as before, the fade in it too)
+*=mb+$08c0                         ; (past SlopLoad's player at $c000 with a demo tune, which ends by
+                                ; $c812: the effects beside it; the fade is in this part too)
 lowpart                         ; (a second part: tools/build.py splits it off)
         incasm "low.asm"
 lowend

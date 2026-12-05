@@ -48,6 +48,7 @@ def main():
          f"pmsglen word {len(msg)}               ; +1040 the message's length",
          "pspace  byte $20               ; +1042 the space's code (the scroller's row cleared with it)",
          "pdigit0 byte $30               ; +1043 the digit 0's (the counter's 0-9 from it)",
+         "ppages  byte $50               ; +1044 \"P\": this PETSCII-Load shows pages (PAGES-LM looks)",
          f"g_share = {P.SHARE[True]}                    ; (header +14: with the scroller)"]) + "\n")
     open(os.path.join(HERE, 'message.asm'), 'w').write(
         "\n".join([head] + asm_bytes(msg)) + "\n")

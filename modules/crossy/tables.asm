@@ -3,6 +3,7 @@
 c_space = 22
 c_digit0 = 23
 c_pct = 57
+c_colon = 55
 hen0 = 4
 hen1 = 13
 hen_h = 14

@@ -6,6 +6,7 @@ c_barl = 105
 c_barr = 106
 c_digit0 = 48
 c_pct = 37
+c_colon = 58
 c_charge = 4
 c_block = 6
 c_street = 18

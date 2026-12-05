@@ -1,0 +1,28 @@
+# HOW TO PLAY
+
+You are the test pilot of a tape loader. While the program comes in, read on: these pages are a module too, made from a plain text file.
+
+Stick right or fire turns to the next page. Stick left goes back.
+
+# What a page can hold
+
+Text like this, wrapped for you at 38 columns. A heading in white. A line kept as it is:
+
+    LOAD"*",8,1
+    POKE 53280,0
+
+Or a whole PETSCII screen drawn in an editor, mixed in between pages of text.
+---
+# Page two
+
+A line of three dashes in the text file starts a new page, and so does a page that is full.
+
+The number in the top right corner counts the seconds still to load, or the blocks: the tape's maker chooses.
+
+When the program is in, the pages go and it starts. With -wait they stay until SPACE.
+---
+# The last page
+
+Fire from here goes round to the first page again.
+
+Good luck, and mind the gulls.

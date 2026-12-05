@@ -43,6 +43,7 @@ gk_barhalf = 0                  ; the status bar: 9 characters, 1 px a step
 gk_srow = 24*40                 ; the status line: row 24
 c_digit0 = 48                   ; (plain ascii codes: see mkdata.py)
 c_pct = 37
+c_colon = 58
 
 ; ---- memory ----
 scra = mb+$3400
@@ -150,7 +151,7 @@ spc = $8b                       ; 1: space held (start key)
 dbg_space = $8e                 ; debug: non-zero presses space once loaded
 dbg_auto = $8f                  ; debug: non-zero plays by itself
 
-*=mb+$0d90                         ; the fade (every module's tune fades out at the
+*=mb+$0d50                         ; the fade (every module's tune fades out at the
 lowpart                         ; end) and its scratch, the effects, drawall: a second
         incasm "fadekit.asm"    ; part, past SlopLoad's player at $c000
         incasm "fadescr.asm"    ; (tools/build.py splits it off)
@@ -267,7 +268,8 @@ drawall ldx #0
         sta smode
         rts
 
-lowend
+        incasm "tables.asm"     ; (the texts: here since the kit's time counter took
+lowend                          ; their room before the graphics at mb+$3000)
 
 *=mb+$2000
 mainpart
@@ -1435,7 +1437,6 @@ imghi   byte >birdimg,>birdimg+33,>birdimg+66,>birdimg+99
         byte >birdimg+264,>birdimg+297,>birdimg+330,>birdimg+363
 
         incasm "modkit.asm"
-        incasm "tables.asm"     ; (the texts: in the room left before the graphics at $f000)
 codeend
         incasm "birdgfx.asm"
 runend                          ; what a tick uses ends here, below screen a (tools/build.py

@@ -11,6 +11,14 @@
 ;   a block counter       three digits counting the program's disk
 ;                         blocks down to 000 as it loads (U.S. Gold's
 ;                         Novaload had one), in the screen's colours
+;   more pages           further screens the player turns to with the
+;                         stick on port 2 (right or fire: the next;
+;                         left: the one before), or that follow by
+;                         themselves after so many seconds: a game's
+;                         instructions to read while it loads. Each is
+;                         drawn from its top row down in a few frames,
+;                         a row written only while the beam is clear of
+;                         it. Not with a scroller, nor a font of its own
 ; And for a sound, Novaload's screech: voice 1 a sawtooth whose pitch is
 ; each byte as it loads (Novaload stores each byte into $d401 too), here
 ; from the loader's running xor of the block's bytes (ld_chk): its new
@@ -37,7 +45,14 @@
 ;                   the end  the message (screen codes), after the code
 ; and the header's claim (+10) and cpu share (+14: 35 with a scroller,
 ; whose split needs more of each frame). The flags' bit 2: the screech
-; (no tune with it: one playing is cut off).
+; (no tune with it: one playing is cut off). Bit 3: pages, after the
+; message (which is empty then): how many (the first, the screen as
+; loaded, among them), the seconds each shows before the next comes by
+; itself (0: the stick alone), a word a page (where its data starts,
+; from the count), then each page's data: its 25 rows in turn, a row's
+; 40 codes then its 40 colours, packed in tokens (0-127: that many + 1
+; bytes follow as they are; 128-255: the next byte that many - 127
+; times), no token across a row's codes or colours.
 ;
 ; The screen uses the C64's own character set, which the VIC sees in
 ; banks 0 and 2 only, so it is at $bc00 in bank 2; $01 is the
@@ -124,6 +139,15 @@ shown = $2f                     ; the blocks on the counter ($ff: none yet)
 son = $30                       ; the screech: bit 7 on (sndinit), then off once loaded
 schk = $31                      ; ... the loader's ld_chk last seen
 scnt = $32                      ; ... and its ld_cnt (a byte stored: it moves)
+ps = $33                        ; pages: the packed data being drawn (2)
+pt = $35                        ; ... the row it goes to (2)
+pg = $37                        ; ... the page shown, or being drawn
+pgrow = $38                     ; ... its rows drawn (25: all)
+pgj = $39                       ; ... the stick at the last look (left 4, right 8, fire 16)
+pgfrm = $3a                     ; ... the tick count then
+pgs = $3b                       ; ... seconds until the next by itself (0: never)
+pgk = $3c                       ; ... ticks left of this one
+pgb = $3d                       ; ... the pages' data (2)
 dbg_space = $8e                 ; debug: (no use here: the program starts by itself)
 dbg_auto = $8f
 
@@ -134,6 +158,7 @@ c_bar = $20
 c_barl = $20
 c_barr = $20
 c_pct = $25
+c_colon = $3a
 
 ; ------------------------------------------------------------
 ; the second part: the screen, where the vic shows it
@@ -228,7 +253,11 @@ init    jsr gk_musinit          ; the header's music (the tool's choice)
         adc #>scr
         sta cntp+1
         jsr count
-@nc     jsr sidinit
+@nc     lda pflags
+        and #8
+        beq @np
+        jsr pginit              ; more pages than this one
+@np     jsr sidinit
         jsr musicgo
         jsr sndinit             ; (no tune: the screech, if it's chosen)
         jmp gk_kend             ; (a tune playing on: a play call just now)
@@ -436,7 +465,11 @@ frame   jsr vbwait
 @c      lda slotc
         beq @x
         jsr tickt               ; the music here: after the split
-@x      lda exitreq
+@x      lda pflags
+        and #8
+        beq @np
+        jsr pages               ; the stick, a page being drawn
+@np     lda exitreq
         cmp #1
         rts
 
@@ -618,6 +651,240 @@ count   lda ld_state
         adc pdigit0
         dey
         sta (cntp),y
+@x      rts
+
+; ------------------------------------------------------------
+; pages  (the flags' bit 3) more screens than one. The stick on port 2
+; turns them: right or fire the next (after the last, the first), left
+; the one before; or the next comes by itself after its seconds. A page
+; being drawn goes on first (pgdraw)
+;   uses: a, x, y, tmp, tmp2, tmp3
+; ------------------------------------------------------------
+pages   lda pgrow
+        cmp #25
+        bcs @st
+        jmp pgdraw
+@st     lda #$ff                ; the stick (no keyboard row: port 2 alone)
+        sta $dc00
+        lda $dc00
+        eor #$ff
+        and #$1c
+        tax
+        eor pgj                 ; what changed ...
+        stx pgj
+        and pgj                 ; ... and is held now: a fresh press
+        beq @time
+        and #4
+        beq @next
+        ldx pg                  ; left: the one before, or the last
+        bne @b
+        ldy #0
+        lda (pgb),y
+        tax
+@b      dex
+        txa
+        jmp @show
+@time   lda frm                 ; a tick gone by? Its seconds counted
+        cmp pgfrm
+        beq @x
+        sta pgfrm
+        lda pgs
+        beq @x                  ; (the stick alone)
+        dec pgk
+        bne @x
+        lda #50
+        sta pgk
+        dec pgs
+        bne @x
+@next   ldx pg                  ; the next, or the first again
+        inx
+        txa
+        ldy #0
+        cmp (pgb),y
+        bcc @show
+        tya
+@show   sta pg                  ; its data: where the table's word says
+        asl a
+        adc #2                  ; (carry clear: 127 pages at most)
+        tay
+        lda (pgb),y
+        clc
+        adc pgb
+        sta ps
+        iny
+        lda (pgb),y
+        adc pgb+1
+        sta ps+1
+        lda #<scr
+        sta pt
+        lda #>scr
+        sta pt+1
+        lda #0
+        sta pgrow
+        jmp pgtime              ; (its seconds from now; its rows from the next frame)
+@x      rts
+
+; pginit  the pages' data (after the message), the first page shown
+pginit  lda #<msgdata
+        clc
+        adc pmsglen
+        sta pgb
+        lda #>msgdata
+        adc pmsglen+1
+        sta pgb+1
+        lda #0
+        sta pg
+        sta pgj
+        lda #25
+        sta pgrow
+        lda frm
+        sta pgfrm
+        ldx #156                ; the frame's lines / 2: pal, or ntsc's 131
+        lda ld_state
+        lsr a
+        bcc @p
+        ldx #131
+@p      stx pgln
+        txa
+        sec
+        sbc #5
+        sta pglm
+pgtime  ldy #1                  ; the seconds a page shows (0: the stick alone)
+        lda (pgb),y
+        sta pgs
+        lda #50
+        sta pgk
+        rts
+pgln    byte 156                ; the frame's lines / 2
+pglm    byte 151                ; ... less 5: nearer than that, the beam is in the row
+pgclear = 30                    ; half lines the beam must be away for a row to be
+                                ; written before it comes (60 lines: a row took 40 at
+                                ; most with the loader let take 60% of the cpu, and
+                                ; with pages the tools let it take 35%)
+
+; ------------------------------------------------------------
+; pgdraw  the page's next rows (from the top down: its data comes in
+; that order), each written only while the beam is clear of it: not in
+; the row, and not within 60 lines above it, so the row is never shown
+; half old and half new. Rows are written until the frame's time is up
+; (a row begun by line 179 is done before the vertical blank): about
+; five a frame, a page in five or six
+;   uses: a, x, y, tmp, tmp2, tmp3
+; ------------------------------------------------------------
+pgdraw  jsr rline               ; (a: the beam's line / 2)
+        cmp #90
+        bcc @go                 ; lines 0-179: time for a row
+        cmp #126
+        bcc @x                  ; 180-251: none left in this frame
+@go     sta tmp3
+        lda pgrow               ; half lines until the beam reaches the row's
+        asl a                   ; top (line 50 + 8 x row), round the frame's
+        asl a                   ; end if it is past it
+        adc #25                 ; (carry clear)
+        sec
+        sbc tmp3
+        bcs @p
+        adc pgln                ; (carry clear)
+@p      cmp #pgclear
+        bcc @wait               ; too near to write the row first
+        cmp pglm
+        bcs @wait               ; in the row now
+        jsr unrow               ; its codes
+        lda pt+1
+        clc
+        adc #$1c                ; (the colour ram: $d800 - $bc00 on)
+        sta pt+1
+        jsr unrow               ; its colours
+        lda pt+1
+        sec
+        sbc #$1c
+        sta pt+1
+        lda pflags              ; the counter in this row: drawn again at once
+        lsr a
+        bcc @nc
+        lda cntp
+        sec
+        sbc pt
+        tax
+        lda cntp+1
+        sbc pt+1
+        bne @nc
+        cpx #40
+        bcs @nc
+        lda #$ff
+        sta shown
+        jsr count
+@nc     lda pt
+        clc
+        adc #40
+        sta pt
+        bcc @n
+        inc pt+1
+@n      inc pgrow
+        lda pgrow
+        cmp #25
+        bcc pgdraw
+@x      rts
+@wait   jsr screech             ; (the screech: a byte loaded since?)
+        jmp pgdraw
+
+; rline  the beam's line / 2 (0-155): the low byte read the same before
+; and after bit 8, so the two belong together
+;   uses: a, x
+rline   ldx $d012
+        lda $d011
+        cpx $d012
+        bne rline
+        asl a
+        txa
+        ror a
+        rts
+
+; ------------------------------------------------------------
+; unrow  the next 40 bytes of the page's packed data to (pt), columns
+; 0-39. (ps),y is the next packed byte all through, y the column: bytes
+; copied as they are move both on together, a token read moves ps on
+; one, and a run moves it back by its length
+;   uses: a, x, y, tmp, tmp2
+; ------------------------------------------------------------
+unrow   ldy #0
+@tok    lda (ps),y              ; a token
+        inc ps
+        bne @t
+        inc ps+1
+@t      tax
+        bmi @run
+@lit    lda (ps),y              ; 0-127: that many + 1 bytes as they are
+        sta (pt),y
+        iny
+        dex
+        bpl @lit
+        bmi @nx
+@run    and #$7f                ; 128-255: the next byte that many - 127 times
+        sta tmp2
+        tax
+        lda (ps),y
+        inc ps
+        bne @r
+        inc ps+1
+@r      sta (pt),y
+        iny
+        dex
+        bpl @r
+        lda ps                  ; (ps back by the run's length: tmp2 + 1)
+        clc
+        sbc tmp2
+        sta ps
+        bcs @nx
+        dec ps+1
+@nx     cpy #40
+        bcc @tok
+        lda ps                  ; the row done: (ps),0 the next byte again
+        clc
+        adc #40
+        sta ps
+        bcc @x
+        inc ps+1
 @x      rts
 
 ; ------------------------------------------------------------

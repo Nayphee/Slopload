@@ -60,4 +60,5 @@ pcount  word 826               ; +1038 the counter's first digit (row x 40 + col
 pmsglen word 312               ; +1040 the message's length
 pspace  byte $20               ; +1042 the space's code (the scroller's row cleared with it)
 pdigit0 byte $30               ; +1043 the digit 0's (the counter's 0-9 from it)
+ppages  byte $50               ; +1044 "P": this PETSCII-Load shows pages (PAGES-LM looks)
 g_share = 35                    ; (header +14: with the scroller)
