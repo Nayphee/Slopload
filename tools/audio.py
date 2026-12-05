@@ -30,6 +30,8 @@ sys.path.insert(0, HERE)
 import taplib as T  # noqa: E402
 
 RATE = 44100
+LONG = 19705                    # a pulse this long (20 ms) or longer is a pause: silence in the sound
+LONG_HALF = 256                 # ... between halves this long (cycles)
 
 
 def synth(pulses, rate=RATE, amp=0.7, invert=False, lead_s=0.5):
@@ -44,7 +46,11 @@ def synth(pulses, rate=RATE, amp=0.7, invert=False, lead_s=0.5):
     t = lead + first
     for p in pulses:
         half = p * scale / 2
-        edges += [(t, -1), (t + half, 1)]
+        if p >= LONG:                   # a pause: its edge, a half as a short pulse's,
+            q = LONG_HALF * scale       # silence, then high again for the next edge
+            edges += [(t, -1), (t + q, 0), (t + 2 * half - q, 1)]
+        else:
+            edges += [(t, -1), (t + half, 1)]
         t += 2 * half
     edges += [(t, -1), (t + first, 0)]
     n = int(t + first + lead) + 2

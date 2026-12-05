@@ -5,8 +5,23 @@ module (modules/petscii, PETSCII-Load).
 
     petscii.py SCREEN OUT.lm [-screen N] [-font FONT.64c] [-scroll TEXT]
                [-scrollrow N] [-scrollspeed N] [-scrollcolours HEX]
-               [-counter ROW,COL] [-screech]          the module, for SlopLoad 64
+               [-counter ROW,COL] [-screech]
+               [-pages FILE,FILE...] [-pagetime N]    the module, for SlopLoad 64
     petscii.py SCREEN -info [-screen N]     what the file holds
+    petscii.py TEXT.txt -seq OUT.seq        a text file's pages as a C64 text
+                                            file, for PAGES-LM on a C64
+
+-pages FILE,...  more pages after SCREEN, for the player to turn with the
+                 stick on port 2 while the program loads (right or fire:
+                 the next, and from the last to the first; left: the one
+                 before): a game's instructions. Each FILE is a screen
+                 (.pet, .petmate, .c) or a text file (.txt, .seq: below),
+                 which may be several pages. SCREEN may be a text file
+                 too: then its pages are the module's. Every page is in
+                 the first one's character set, border and background.
+                 Not with -scroll or a font of its own
+-pagetime N      each page gives way to the next by itself after N
+                 seconds (1-255) unless the stick turns it first
 
 -font FONT.64c   the screen in a font of its own: a .64c file (as Petmate
                  imports one: a load address, then up to 2,048 bytes, 8
@@ -34,6 +49,23 @@ module (modules/petscii, PETSCII-Load).
                  a tune on the tape doesn't play beside it (one playing
                  already is cut off when the screen starts)
 
+A text file as pages:
+  .txt      plain text. A line is wrapped at 38 columns and starts in
+            column 1 of rows 1-22; "# TITLE" is a heading (white), a
+            line that starts with four spaces is kept as it is (light
+            blue, 38 columns at most), a line of three or more dashes
+            starts a new page, and so does a page that is full. Lower
+            and upper case, black border and background, text light
+            green. Rows 0 and 23 are left empty (a counter fits there:
+            -counter 0,36), and with more than one page row 24 says
+            which page it is and how to turn it
+  .seq      a C64 text file (PETSCII, as an editor on a C64 saves one,
+            and as PETSCII-LM reads): a line a row, 40 columns kept and
+            the rest of a line dropped; its colour codes colour what
+            follows; RVS ON and OFF; CLR, or a 26th line, starts a new
+            page. Lower and upper case, black border and background,
+            light green until a colour code
+
 SCREEN is one of:
   .petmate  Petmate's own file (JSON): its first screen, or -screen N
   .pet      Petmate's export: width, height, border, background, case
@@ -53,7 +85,7 @@ The module (modules/petscii, built by tools/build.py) is the template:
 its second part at $BC00 is the screen codes; its main part has, from
 byte 32 on (just after the header), the border, the background, the
 $D018 value ($F4 upper case, $F6 lower case), the flags (bit 0 the
-counter, bit 1 the scroller, bit 2 the screech), the 1,000 colours, then (byte 1036) the
+counter, bit 1 the scroller, bit 2 the screech, bit 3 pages), the 1,000 colours, then (byte 1036) the
 scroller's row and speed, the counter's place (row x 40 + column) and
 the message's length (words), the code, and the message at its end.
 Then (byte 1042) the space's code (the scroller's row is cleared with
@@ -79,19 +111,25 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 MODS = os.path.join(ROOT, 'build', 'modules')
-ENDINGS = ('.pet', '.petmate', '.c')
+ENDINGS = ('.pet', '.petmate', '.c', '.txt', '.seq')
+TEXTS = ('.txt', '.seq')        # ... of them, text: a file of pages
 W, H = 40, 25
 SET_AT = 32                     # the settings: right after the header
 COL_AT = 36                     # the colours
 EXT_AT = 1036                   # scroller row, speed, counter (word), message length (word),
 EXT_LEN = 8                     # ... the space's code, the digit 0's
-SHARE = {True: 35, False: 60}   # header +14: with a scroller or not
+SHARE = {True: 35, False: 60}   # header +14: with a scroller (or pages) or not
 MSG_MAX = 1000
 SCOLS = 39                      # the message's row's colours: columns 1-39
 D018 = {True: 0xf4, False: 0xf6}    # upper case at $1000 in the bank, lower case at $1800
 FONT_BYTES = 2048               # a font of its own: 256 characters of 8 bytes
 FONT_AT = {True: 0xb800, False: 0xb000}     # its part: 128 characters or fewer, more
 FONT_D018 = {True: 0xfe, False: 0xfc}       # (the screen at $3C00 in the bank, the font at $3800, $3000)
+PAGES_MAX = 127                 # pages in a module (the first among them)
+TEXT_COLS, TEXT_ROW0, TEXT_ROWS = 38, 1, 22     # a .txt page: its text's columns (from 1) and rows
+C_TEXT, C_HEAD, C_LIST, C_FOOT = 13, 1, 14, 12  # ... its colours: text, a heading, a kept line, the foot
+SEQ_COLOURS = {0x05: 1, 0x1c: 2, 0x1e: 5, 0x1f: 6, 0x81: 8, 0x90: 0, 0x95: 9, 0x96: 10, 0x97: 11, 0x98: 12,
+               0x99: 13, 0x9a: 14, 0x9b: 15, 0x9c: 4, 0x9e: 7, 0x9f: 3}     # PETSCII's colour codes
 
 
 class Bad(Exception):
@@ -136,10 +174,224 @@ def describe(scr):
     return 'upper case and graphics' if scr['upper'] else 'lower and upper case'
 
 
+def text_code(ch):
+    """a character of a .txt file as a screen code of the lower and upper
+    case set, or None"""
+    o = ord(ch)
+    if 'a' <= ch <= 'z':
+        return o - 96
+    if 'A' <= ch <= 'Z' or 32 <= o <= 63:
+        return o
+    return {'@': 0, '[': 27, '\u00a3': 28, ']': 29, '_': 100, '|': 93, '{': 40, '}': 41, '~': 45, '`': 39,
+            '\\': 47, '\u2018': 39, '\u2019': 39, '\u201c': 34, '\u201d': 34, '\u2013': 45, '\u2014': 45,
+            '\t': 32}.get(ch)
+
+
+def text_screens(text, name):
+    """a .txt file's pages (its rules: the top of this file): a list of
+    screens"""
+    pages, rows = [], []
+
+    def close():
+        if rows:
+            pages.append(list(rows))
+            rows.clear()
+    for n, line in enumerate(text.replace('\r\n', '\n').replace('\r', '\n').split('\n'), 1):
+        line = line.rstrip()
+        if re.fullmatch(r'-{3,}', line.strip()):
+            close()
+            continue
+        if line.startswith('    '):
+            out, col = [line[4:]], C_LIST
+            if len(out[0]) > TEXT_COLS:
+                raise Bad(f"{name}, line {n}: a line kept as it is has {len(out[0])} characters after its four"
+                          f" spaces; {TEXT_COLS} fit")
+        else:
+            col = C_TEXT
+            if line.startswith('# '):
+                line, col = line[2:].strip(), C_HEAD
+            out, cur = [], ''
+            for word in line.split(' '):
+                while len(word) > TEXT_COLS:            # (a word longer than a row: cut)
+                    room = TEXT_COLS - len(cur) - (1 if cur else 0)
+                    if room < 1:
+                        out.append(cur)
+                        cur, room = '', TEXT_COLS
+                    cur, word = cur + (' ' if cur else '') + word[:room], word[room:]
+                    out.append(cur)
+                    cur = ''
+                if cur and len(cur) + 1 + len(word) > TEXT_COLS:
+                    out.append(cur)
+                    cur = word
+                else:
+                    cur = cur + ' ' + word if cur else word
+            out.append(cur)
+        for t in out:
+            bad = next((ch for ch in t if text_code(ch) is None), None)
+            if bad is not None:
+                raise Bad(f"{name}, line {n}: no C64 character for {bad!r}")
+            if not t.strip() and not rows:
+                continue                                # (no empty rows at a page's top)
+            if len(rows) == TEXT_ROWS:
+                close()
+                if not t.strip():
+                    continue
+            rows.append((t, col))
+    close()
+    for pg in pages:                                    # (nor at its foot)
+        while pg and not pg[-1][0].strip():
+            pg.pop()
+    pages = [pg for pg in pages if pg]
+    if not pages:
+        raise Bad(f"{name}: no text in it")
+    out = []
+    for k, pg in enumerate(pages):
+        codes, cols = bytearray([0x20] * (W * H)), bytearray([C_TEXT] * (W * H))
+        for r, (t, col) in enumerate(pg):
+            at = (TEXT_ROW0 + r) * W
+            cols[at:at + W] = bytes([col]) * W
+            codes[at + 1:at + 1 + len(t)] = bytes(text_code(ch) for ch in t)
+        if len(pages) > 1:
+            hint = "stick: turn the page"
+            foot = f"Page {k + 1} of {len(pages)}".ljust(TEXT_COLS - len(hint)) + hint
+            cols[24 * W:25 * W] = bytes([C_FOOT]) * W
+            codes[24 * W + 1:24 * W + 1 + len(foot)] = bytes(text_code(ch) for ch in foot)
+        out.append(_screen(f"{name}, page {k + 1}" if len(pages) > 1 else name, W, H, 0, 0, False, codes, cols))
+    return out
+
+
+def seq_screens(raw, name):
+    """a C64 text file's pages (PETSCII; its rules: the top of this file,
+    and PETSCII-LM's the same): a list of screens"""
+    pages = []
+    colour, rvs, row, col, used = C_TEXT, 0, 0, 0, False
+    codes = cols = None
+
+    def new():
+        nonlocal codes, cols, row, col, used
+        codes, cols = bytearray([0x20] * (W * H)), bytearray([colour] * (W * H))
+        row = col = 0
+        used = False
+
+    def close():
+        if used:
+            pages.append(_screen(name, W, H, 0, 0, False, codes, cols))
+    new()
+    for b in raw:
+        if b == 0x0d:                                   # a line's end: the rest of the row in the colour now
+            if row == H:                                # (a 26th line: the next page)
+                close()
+                new()
+            cols[row * W + col:(row + 1) * W] = bytes([colour]) * (W - col)
+            row, col, rvs, used = row + 1, 0, 0, True
+        elif b == 0x93:                                 # CLR: the next page
+            close()
+            new()
+        elif b in SEQ_COLOURS:
+            colour = SEQ_COLOURS[b]
+        elif b in (0x12, 0x92):
+            rvs = 0x80 if b == 0x12 else 0
+        else:
+            if 0x20 <= b <= 0x3f:
+                c = b
+            elif 0x40 <= b <= 0x5f:
+                c = b - 0x40
+            elif 0x60 <= b <= 0x7f:
+                c = b - 0x20
+            elif 0xa0 <= b <= 0xbf:
+                c = b - 0x40
+            elif 0xc0 <= b <= 0xfe:
+                c = b - 0x80
+            elif b == 0xff:
+                c = 0x5e
+            else:
+                continue                                # (another control code: nothing)
+            if row == H:
+                close()
+                new()
+            if col < W:
+                codes[row * W + col], cols[row * W + col] = c | rvs, colour
+                col += 1
+            used = True
+    close()
+    if not pages:
+        raise Bad(f"{name}: no text in it")
+    for k, pg in enumerate(pages):
+        if len(pages) > 1:
+            pg['name'] = f"{name}, page {k + 1}"
+    return pages
+
+
+SEQ_CODES = {v: k for k, v in SEQ_COLOURS.items()}     # a colour's PETSCII code
+
+
+def to_seq(screens):
+    """pages as a C64 text file (PETSCII) that seq_screens reads back as
+    the same pages: a colour code where the colour changes, RVS round a
+    reversed character, a line a row (down to the page's last row with
+    anything on it), CLR between pages. For pages whose rows are each in
+    one colour (a .txt's); Bad if a page can't be written so"""
+    out, colour = bytearray(), C_TEXT
+    for k, scr in enumerate(screens):
+        if k:
+            out.append(0x93)
+        rows = [(scr['codes'][r * W:(r + 1) * W], scr['colours'][r * W:(r + 1) * W]) for r in range(H)]
+        last = max((r for r in range(H) if rows[r][0].strip(b' ')), default=-1)
+        if last < 0:
+            raise Bad(f"{scr['name']}: an empty page can't be a C64 text file's")
+        for r in range(last + 1):
+            codes, cols = rows[r]
+            n = len(codes.rstrip(b' '))
+            for c in range(n):
+                if cols[c] != colour:
+                    colour = cols[c]
+                    out.append(SEQ_CODES[colour])
+                ch = codes[c]
+                rv, ch = ch & 0x80, ch & 0x7f
+                pet = ch + 64 if ch < 32 else ch if ch < 64 else ch + 128 if ch < 96 else ch + 64
+                out += bytes([0x12, pet, 0x92]) if rv else bytes([pet])
+            if n < W and len(set(cols[n:])) == 1 and cols[n] != colour:
+                colour = cols[n]                    # (the rest of the row: the colour at its end)
+                out.append(SEQ_CODES[colour])
+            out.append(0x0d)
+        if seq_screens(bytes(out), 'x')[-1]['codes'] != scr['codes']:
+            raise Bad(f"{scr['name']}: this page can't be written as a C64 text file")
+    back = seq_screens(bytes(out), 'x')
+    if len(back) != len(screens) or any(b['codes'] != s['codes'] or b['colours'] != s['colours']
+                                        for b, s in zip(back, screens)):
+        raise Bad("these pages don't come back the same from a C64 text file (a row in more than one colour"
+                  " past its text, or rows of another colour under a page's last line)")
+    return bytes(out)
+
+
+def read_all(path, screen=0):
+    """every screen a file gives: one for a screen's file, a text file's
+    pages"""
+    name = os.path.basename(path)
+    if path.lower().endswith(TEXTS):
+        try:
+            raw = open(path, 'rb').read()
+        except OSError as ex:
+            raise Bad(f"{name}: {ex.strerror}")
+        if screen:
+            raise Bad(f"{name}: -screen picks a screen from a .petmate or .c file, not a page of text")
+        if path.lower().endswith('.seq'):
+            return seq_screens(raw, name)
+        try:
+            return text_screens(raw.decode('utf-8'), name)
+        except UnicodeDecodeError:
+            raise Bad(f"{name}: not text (UTF-8)")
+    return [read(path, screen)]
+
+
 def read(path, screen=0):
-    """the screen in a file: dict(border, bg, upper, codes, colours)"""
+    """the screen in a file: dict(border, bg, upper, codes, colours). A
+    text file's first page, the rest of its pages in the dict's 'more'"""
     name = os.path.basename(path)
     low = path.lower()
+    if low.endswith(TEXTS):
+        pages = read_all(path, screen)
+        return dict(pages[0], more=pages[1:])
     try:
         raw = open(path, 'rb').read()
     except OSError as ex:
@@ -335,7 +587,8 @@ def font_part(codes, msg=b'', counter=False, font=b''):
             {c: i for i, c in enumerate(order)}, FONT_D018[small])
 
 
-def module(scr, msg=b'', row=24, speed=2, counter=None, notes=None, colours=None, screech=False):
+def module(scr, msg=b'', row=24, speed=2, counter=None, notes=None, colours=None, screech=False,
+           pages=None, pagetime=0):
     """the module with this screen in it, and a scrolling message (screen
     codes) and a counter (row, column) if given: [(address, bytes)], the
     main part first, then a font of its own (font_part) if it has one,
@@ -343,16 +596,38 @@ def module(scr, msg=b'', row=24, speed=2, counter=None, notes=None, colours=None
     columns 1-39 (39 of them) instead of the screen's. The rows next to
     the message are cleared (clear_next); notes, a list, gets what was
     cleared and the font's characters. screech: Novaload's loading noise
-    (the flags' bit 2). In a chain the tools move it a VIC bank down where
-    they must (relocs)"""
+    (the flags' bit 2). pages: more screens after this one, for the
+    player to turn to (the flags' bit 3; pagetime: the seconds a page
+    shows before the next comes by itself, 0 never). In a chain the tools
+    move it a VIC bank down where they must (relocs)"""
     check(scr, msg, row, speed, counter, colours)
+    pages = list(pages or [])
+    if pages or pagetime:
+        if not pages:
+            raise Bad("-pagetime goes with more pages than one (-pages, or a text file of several)")
+        if msg:
+            raise Bad("pages and a scrolling message don't go together: put the message on a page")
+        if scr.get('font') is not None or any(p.get('font') is not None for p in pages):
+            raise Bad("pages are in the C64's own character set: not with a font of their own")
+        if not 0 <= pagetime <= 255:
+            raise Bad(f"-pagetime is 1-255 seconds, not {pagetime}")
+        if 1 + len(pages) > PAGES_MAX:
+            raise Bad(f"{1 + len(pages)} pages; {PAGES_MAX} at most")
+        for k, pg in enumerate(pages, 2):
+            if pg['upper'] != scr['upper']:
+                raise Bad(f"page {k} ({pg['name']}) is in the {'upper' if pg['upper'] else 'lower'} case set, the"
+                          f" first page in the {'upper' if scr['upper'] else 'lower'} case one: every page is"
+                          " shown in the first's")
+            if notes is not None and (pg['border'], pg['bg']) != (scr['border'], scr['bg']):
+                notes.append(f"page {k} ({pg['name']}): its border and background ({pg['border']}, {pg['bg']})"
+                             f" give way to the first page's ({scr['border']}, {scr['bg']})")
     if msg:
         was = scr
         scr, gone = clear_next(scr, row)
         if gone and notes is not None:
             notes.append(cleared_note(was, row, gone))
     (ma, md), (la, ld) = template()
-    if md[:4] != b'PLG1' or len(ld) != W * H or len(md) < EXT_AT + EXT_LEN:
+    if md[:4] != b'PLG1' or len(ld) != W * H or len(md) < EXT_AT + EXT_LEN + 1 or md[EXT_AT + EXT_LEN] != 0x50:
         raise Bad("the PETSCII-Load module isn't the expected layout (rebuild it)")
     code = len(md) - (md[EXT_AT + 4] | md[EXT_AT + 5] << 8)    # (the template's own message off)
     codes, d018, space, digit0, fpart = scr['codes'], D018[scr['upper']], 0x20, 0x30, []
@@ -365,7 +640,17 @@ def module(scr, msg=b'', row=24, speed=2, counter=None, notes=None, colours=None
             notes.append(f"{scr['name']}: its own font ({scr['fontname']}), cut to the {len(fd) // 8}"
                          f" characters it shows: ${fa:04X}-${fa + len(fd) - 1:04X}")
     md = bytearray(md[:code]) + bytes(msg)
-    flags = (1 if counter else 0) | (2 if msg else 0) | (4 if screech else 0)
+    if pages:
+        block = pages_block([scr] + pages, pagetime)
+        room = 0xfffa - (ma + len(md))
+        if len(block) > room:
+            raise Bad(f"the {1 + len(pages)} pages take {len(block)} bytes packed; {room} fit in the module's"
+                      f" memory (to $FFF9): about {max(1, (1 + len(pages)) * room // len(block))} pages like these")
+        md += block
+        if notes is not None:
+            notes.append(f"{1 + len(pages)} pages, {len(block)} bytes packed of the {room} that fit"
+                         + (f"; each for {pagetime} seconds, or the stick" if pagetime else "; the stick turns them"))
+    flags = (1 if counter else 0) | (2 if msg else 0) | (4 if screech else 0) | (8 if pages else 0)
     md[SET_AT:SET_AT + 4] = bytes([scr['border'], scr['bg'], d018, flags])
     md[COL_AT:COL_AT + W * H] = scr['colours']
     if colours is not None:                             # (the row's colour memory: it stays put)
@@ -374,8 +659,8 @@ def module(scr, msg=b'', row=24, speed=2, counter=None, notes=None, colours=None
     place = counter[0] * 40 + counter[1] if counter else 0
     md[EXT_AT:EXT_AT + EXT_LEN] = struct.pack('<BBHHBB', row if msg else 24, speed if msg else 2, place,
                                               len(msg), space, digit0)
-    md[10:12] = struct.pack('<H', ma + len(md))         # the claim: to the message's end
-    md[14] = SHARE[bool(msg)]
+    md[10:12] = struct.pack('<H', ma + len(md))         # the claim: to the message's end (the pages')
+    md[14] = SHARE[bool(msg or pages)]                  # (pages: a row must be written in good time)
     if ma + len(md) > 0xfffa:
         raise Bad(f"the message is too long for the module's memory (${ma:04X}-$FFF9)")
     return [(ma, bytes(md))] + fpart + [(la, bytes(codes))]
@@ -404,6 +689,70 @@ def read_lm(path, rel=False):
             if max(a, b) < min(a + len(d), b + len(e)):
                 raise Bad(f"{os.path.basename(path)}: its parts at ${a:04X} and ${b:04X} overlap")
     return (parts, relocs) if rel else parts
+
+
+def pack_row(row):
+    """a row's 40 codes (or colours) in tokens: 128-255, the next byte
+    that many - 127 times, for each run of three or more alike; 0-127,
+    that many + 1 bytes as they are, for what lies between runs"""
+    out, lit, i = bytearray(), bytearray(), 0
+
+    def flush():
+        if lit:
+            out.append(len(lit) - 1)
+            out.extend(lit)
+            lit.clear()
+    while i < len(row):
+        j = i
+        while j < len(row) and row[j] == row[i]:
+            j += 1
+        if j - i >= 3:
+            flush()
+            out += bytes([0x80 + j - i - 1, row[i]])
+            i = j
+        else:
+            lit.append(row[i])
+            i += 1
+    flush()
+    return bytes(out)
+
+
+def pack_page(scr):
+    """a page's data: its 25 rows, each its codes then its colours"""
+    return b''.join(pack_row(scr['codes'][r * W:(r + 1) * W]) + pack_row(scr['colours'][r * W:(r + 1) * W])
+                    for r in range(H))
+
+
+def unpack_page(data, at=0):
+    """a page's codes and colours from its data (the module's own way,
+    in Python: the tests' check of pack_page)"""
+    out = ([], [])
+    for r in range(H):
+        for k in (0, 1):
+            n = 0
+            while n < W:
+                t = data[at]
+                if t & 0x80:
+                    out[k].extend([data[at + 1]] * (t - 127))
+                    n, at = n + t - 127, at + 2
+                else:
+                    out[k].extend(data[at + 1:at + 2 + t])
+                    n, at = n + t + 1, at + 2 + t
+            if n != W:
+                raise Bad("a page's data: a token across a row's end")
+    return bytes(out[0]), bytes(out[1]), at
+
+
+def pages_block(screens, seconds=0):
+    """the pages' data, after the message: how many, the seconds each
+    shows, a word a page (its data's place from the block's start), the
+    pages' data"""
+    packed = [pack_page(s) for s in screens]
+    at, table = 2 + 2 * len(packed), b''
+    for d in packed:
+        table += struct.pack('<H', at)
+        at += len(d)
+    return bytes([len(packed), seconds]) + table + b''.join(packed)
 
 
 def relocs(parts):
@@ -439,15 +788,18 @@ def options(o, scr):
             return int(o.get(k) or default)
         except ValueError:
             raise Bad(f"{k} needs a number, not {o[k]!r}")
+    pages = list(scr.get('more') or [])                 # (a text file of several pages)
+    for f in [x for x in str(o.get('-pages') or '').split(',') if x.strip()]:
+        pages += read_all(f.strip())
     return dict(msg=msg, row=num('-scrollrow', 24), speed=num('-scrollspeed', 2), counter=counter,
-                colours=colours, screech=bool(o.get('-screech')))
+                colours=colours, screech=bool(o.get('-screech')), pages=pages, pagetime=num('-pagetime', 0))
 
 
 def parse(argv):
     """the command line's options, as given, and its other arguments:
     (options, the rest)"""
     opt = {'-screen': '0', '-scroll': None, '-scrollrow': None, '-scrollspeed': None, '-scrollcolours': None,
-           '-counter': None, '-font': None}
+           '-counter': None, '-font': None, '-pages': None, '-pagetime': None}
     rest = []
     opt['-screech'] = '-screech' in argv
     argv = [a for a in argv if a != '-screech']
@@ -482,6 +834,13 @@ def main(argv):
         return 1
     opt, argv = parse(argv)
     try:
+        if len(argv) >= 3 and argv[1] == '-seq':
+            pages = read_all(argv[0], int(opt['-screen']))
+            data = to_seq(pages)
+            open(argv[2], 'wb').write(data)
+            print(f"wrote {argv[2]}: {len(pages)} pages as a C64 text file, {len(data)} bytes"
+                  f" ({-(-len(data) // 254)} blocks)")
+            return 0
         scr = read(argv[0], int(opt['-screen']))
         if opt['-font']:
             scr = with_font(scr, opt['-font'])

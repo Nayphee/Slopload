@@ -13,8 +13,9 @@ byte; `LMGUIDE.md` writes a small module by hand, line by line.
 Start from `modules/template/`: a small game that already does
 everything below. Flappy-Load (`modules/flappy/`), Crossy-Load
 (`modules/crossy/`), Squeeze-Load (`modules/squeeze/`), Rubble-Load
-(`modules/rubble/`) and Bounce-Load (`modules/bounce/`) are five larger
-ones, built quite differently (see the end), on the same standard.
+(`modules/rubble/`), Bounce-Load (`modules/bounce/`) and Chute-Load
+(`modules/chute/`) are six larger ones, built quite differently (see the
+end), on the same standard.
 
 ## Quick start
 
@@ -167,9 +168,9 @@ It writes the 32-byte header. Byte by byte:
 | +22 | NTSC time between play calls (word) | the tool |
 | +24 | the music: 1 SlopLoad's own player at $C000 (voice 3 is yours for effects; given only to a module with `g_sfx`, and to the show module), 2 any other tune, or the player where it can't go at $C000 (all three voices) | the tool |
 | +25 | (the show module's VIC bank) | the tool |
-| +26 | the program's disk blocks (254 bytes; 250 at most) that load while the module runs: all of them, unless part of the program loads into the module's memory after it | the tool |
+| +26 | the program's disk blocks (254 bytes; 250 at most) that load while the module runs: all of them, unless part of the program loads into the module's memory after it; with `-timeleft` (+28 bit 7), the seconds that takes instead, 255 at most | the tool |
 | +27 | bit 0: the module leaves the border alone while `ld_state` bit 5 is set (`-showstripes` needs it); bit 1: it makes sound effects on voice 3 when the music lets it (+24 = 1); bit 2: it keeps `-wait` (+28 bit 1); bit 3: its status line counts blocks with `-countdown` (+28 bit 3); bit 4: second in a chain, it plays on the tune the first started (+28 bit 4); bit 5: a game that keeps `-waitgame` (+28 bit 5); bit 6 (the show module's): a picture made to draw in (its maker's option: `picturelm.py -drawin`, PICTURE-LM's line 9; +28 bit 6 when the tools do); bit 7: it carries its relocations, so the tools may move it a VIC bank down (`LMFORMAT.md`) | `g_border`, `g_sfx`, `g_wait`, `g_count`, `g_end`; bit 4 the kit's (`gk_chain`); bit 7 `tools/build.py`'s |
-| +28 | the tool's options: bit 1 `-wait` (SPACE), bit 5 `-waitgame` (a game's end; never both), bit 3 `-countdown`, bit 4 a chain's tune already playing (the show module's own: bit 0 the fade, which the tools now always set, bit 2 a hires picture, bit 6 the picture draws in: its screen, bank+$0C00-$0FE7 (to $0FFF with sprites, whose pointers are in it), and bitmap, bank+$2000-$3F3F, load after its init, which clears them first) | the tool |
+| +28 | the tool's options: bit 1 `-wait` (SPACE), bit 5 `-waitgame` (a game's end; never both), bit 3 `-countdown`, bit 7 `-timeleft` (with bit 3 where the status line counts: +26 is seconds), bit 4 a chain's tune already playing (the show module's own: bit 0 the fade, which the tools now always set, bit 2 a hires picture, bit 6 the picture draws in: its screen, bank+$0C00-$0FE7 (to $0FFF with sprites, whose pointers are in it), and bitmap, bank+$2000-$3F3F, load after its init, which clears them first) | the tool |
 | +29 | to +31: spare (the show module's run on) | |
 
 The tool reads bytes 4-14 and 27 and writes 13-26 and 28 on the copy it
@@ -283,6 +284,21 @@ too), so nothing tears. The ball moves a pixel at a time and stops at what it
 meets, so the frame after a bounce shows it touching what turned it,
 and a brick it hit goes a tick later: the player sees it touched before
 it goes (the top of `modules/bounce/bounce.asm`).
+
+Chute-Load's plane, gulls and clouds cross the sky two pixels at a
+time with nothing redrawn at all: each is 12 multicolour pixels by 8
+lines in four cells of a row of its own, and every 2-pixel step of each
+(four a cell, each heading, each frame of wings or propeller) is in the
+character set already, 128 glyphs made by its `mkdata.py`, which keeps
+the ones that come out alike once. Moving one is four screen codes in
+the vertical blank, and the rows are written from the top down, ahead of
+the beam. Its jumper is the one sprite, and a gull's hit is the VIC's
+own sprite-to-background collision (`$D01F`, read each vertical blank,
+no interrupt): a touch on the screen the player saw, to the pixel. For
+that the gulls are drawn in the two bit pairs the VIC counts as
+foreground (10 and 11) and the clouds in the one it doesn't (01), and
+the jumper never overlaps anything else that is (the top of
+`modules/chute/chute.asm`).
 
 Profile your frame on PAL and NTSC with the loader running
 (`tests/frameprof.py` and `tests/crossyprof.py` are examples). If
@@ -420,7 +436,7 @@ are the behaviour every module has, written once:
 | `gk_keep` | in a long init (more than a frame of drawing), called in its loops at least once a frame: a tune that's playing already (the music first's, or a chain's: header +28 bit 4) gets a play call at each new frame, so it keeps time while the screens are drawn. Nothing otherwise (or once the module plays the tune itself). Keeps a, x, y |
 | `gk_kend` | a long init's last call: with a tune playing already, on until `gk_keep`'s next play call, so the module's own first, in its first frame, comes about a frame after it |
 | `gk_exit` | the frame's last call (`jmp gk_exit`): carry set when the module may end. Until the module first plays the tune itself, it calls `gk_keep` too. With `exitreq` set and music playing, it starts the fade instead (2.6 seconds, `mplay` playing it) and sets the carry once it's done; with no music, at once |
-| `status` | the status line (once a frame): with `-countdown` the blocks still to load in place of the percent |
+| `status` | the status line (once a frame): with `-countdown` the blocks still to load in place of the percent, with `-timeleft` the minutes and seconds |
 | `random` | 16-bit LFSR, A = a new byte |
 | `gk_bord` | the border = A, unless it is the loader's (`ld_state` bit 5); keeps A, X and Y |
 | `gk_bank` | (`modinit.asm`) the VIC in your module's bank: from its own address, bank 3 as built, bank 2 when a chain moved it ($DD00's bank bits, and `$DD02` set for them) |
@@ -435,8 +451,8 @@ It needs from you, by these names:
 - `gk_barhalf`: 0 for a bar of 9 characters (0-8 pixels filled), 1
   for 5 (0, 2, 4, 6, 8: four characters spared, as Crossy-Load does);
 - character codes: `c_space`, `c_bar` (9 or 5 of them, as `gk_barhalf`),
-  `c_barl`, `c_barr`, `c_pct`, `c_digit0` (0-9 in a row): the status
-  line is hi-res, white text, a yellow bar;
+  `c_barl`, `c_barr`, `c_pct`, `c_colon`, `c_digit0` (0-9 in a row): the
+  status line is hi-res, white text, a yellow bar;
 - texts, a length byte then your codes: `tx_loading` "LOADING",
   `tx_error` "TAPE ERROR: REWIND A BIT, PRESS PLAY", `tx_loaded`
   "LOADED! PRESS SPACE TO START THE GAME";
@@ -462,7 +478,10 @@ program is in (PETSCII-Load, below).
   `-countdown` (header +28 bit 3), the blocks still to load ("024",
   down to 001, then LOADED!, as the loader kits of the 1980s and TND's showed them) in
   place of the percent: the kit's `status` does it, from header +26, so
-  a module that uses it says `g_count = 1`.
+  a module that uses it says `g_count = 1`. With the tool's `-timeleft`
+  (header +28 bit 7 as well, and +26 the seconds the load takes) the
+  same place shows the minutes and seconds still to come ("2:31"): the
+  kit's too, for every module that counts.
 - **When the program starts** (set `exitreq`): as soon as it's in. A
   module doesn't wait for anyone: when the load is done it ends (a game
   mid-round too), and the program starts: the kit's `startkey`, called
@@ -597,7 +616,9 @@ The tests are in the project's `tests/` folder (a release has only
    and its collisions with what each frame shows; `tests/rubblecheck.py`
    does the same for Rubble-Load, a town going up included, and
    `tests/bouncecheck.py` for Bounce-Load, every bounce and every brick
-   hit shown touching the ball).
+   hit shown touching the ball; `tests/chutecheck.py` for Chute-Load,
+   with every tick of its jumper against a model of its rules, and a
+   stick held at random).
 6. If it makes sound effects (`g_sfx = 1`), `tests/sfxcheck.py --module
    NAME` (and `--ntsc`): beside a demo tune the effects get voice 3 and
    the tune never touches it; with any other tune, `--expect music`.
@@ -709,6 +730,31 @@ two settings after the message's length (byte 1042: the space the
 scroller's row is cleared with, and the counter's digit 0; $20 and $30
 in the C64's own set). The module itself doesn't know about fonts: it
 sets the `$D018` and uses the codes it is given.
+
+**Pages** (the flags' bit 3, byte 35: `tools/petscii.py -pages`, or a
+text file as the screen) are more screens the player turns to with the
+stick in port 2, or that follow by themselves: a game's instructions.
+Their data comes after the message (which is empty then): the number of
+pages (the first, the screen as loaded, among them), the seconds each
+shows before the next comes by itself (0: the stick alone), a word a
+page (where its data starts, from the count's byte), then each page's
+data. A page is its 25 rows in turn, each row's 40 codes then its 40
+colours, in tokens: 128-255, the next byte that many less 127 times (a
+run of three or more alike); 0-127, that many and one more bytes as
+they are. No token crosses the end of a row's codes or colours, so the
+module unpacks a row at a time.
+
+The colour memory has no second copy, so a new page can't be swapped in
+whole. It is drawn from its top row down, and a row is written only
+while the beam is clear of it: not in its eight lines, and not within
+60 lines above them (a row takes up to 40 to write with the loader
+busy). No row is ever on show half old and half new; the page arrives
+as a wipe over five or six frames, about five rows a frame, and the
+music's tick still comes every frame (a row is only begun if it will be
+done before the vertical blank). With pages the loader gets 35% of the
+CPU at most, as with a scroller. `tests/pagescheck.py` checks every
+frame of the emulator's own picture for a row that is neither page's,
+and where the beam was through every row's writing.
 The scroller is a split like Crossy-Load's, kept simple: `$D016` (its
 fine scroll) is written while the beam is in the empty row above the
 scroller's and put back in the empty row below, so a write the loader
@@ -761,7 +807,41 @@ unchanged. With
 `--cutoff` (that case) both check the stop's two frames instead: the second a frame
 after the first, 000 drawn by then, the screen on and the SID silent.
 
-## The five games, on the same standard
+## Mix-Load: the tune's own module
+
+`modules/mix/` is neither a game nor a loading screen: a mixing desk
+for the tune. Three things in it may be of use to another module:
+
+- **The SID's filter and volume are a module's to take.** SlopLoad's
+  own player writes `$D415`-`$D418` only when a song starts, so a module
+  can work them all through the load; written each tick straight after
+  the play call (`mplay`), a module's values are what sounds with any
+  other tune too. Leave them alone until the player asks for it, and
+  once the kit's fade has begun (`gk_fade`): the fade has the volume.
+- **Which player is it?** Only a module that says `g_sfx = 1` is told
+  (header +24, the kit's `mflags`: 1 is SlopLoad's player, at $C000
+  wherever the module is). Mix-Load says it for that alone,
+  makes no effects, and clears the player's "leave voice 3 alone" flag
+  (`music_flags` bit 0) after the kit's `musicgo` has set it, so the
+  tune keeps its third voice. Look at the header's song (+13) first:
+  with no tune there is no player at $C000, and that address is
+  someone else's (a chain's other module, perhaps): `tests/movecheck.py`
+  caught Mix-Load writing there.
+- **Read the stick after the kit's key scans, or choose the port's
+  lines yourself.** `soundkey` and `startkey` leave a keyboard row
+  selected in `$DC00`, and the stick's lines then read as held. The
+  kit's `readfire` writes `$FF` there first; a module that reads the
+  directions later in its tick must do the same.
+
+## The six games, on the same standard
+
+Chute-Load is the sixth: its status line on row 24 with no split (the
+score, the wind and the men on row 0, messages on row 1); the sky rows
+2-21 and the ground rows 22-23, nothing scrolling, one screen; the
+jumper one multicolour sprite, the plane, gulls and clouds characters;
+256 characters, ASCII text codes; memory (as built) $E000-$FE2B and a
+second part at $CBC0-$CFC2 (the fade, the sound effects, the texts); a
+game ends when the last of three men is lost.
 
 | | Flappy-Load | Crossy-Load | Squeeze-Load | Rubble-Load | Bounce-Load |
 |---|---|---|---|---|---|

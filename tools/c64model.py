@@ -49,6 +49,10 @@ PILOT_RESUME = 2.0              # after the loader stopped the motor (the module
 TRAILER = 0.1                   # pilot pulses after a block read from disk
 BRIDGE = 0x0F                   # without stops: after the core and each block but the last
 BLOCK = 4096
+# the count as time: what a block has on tape besides its body, in cycles (SlopLoad 64's tkc):
+# written a block at a time (True) 0.5 s of pilot, 0.1 s of trailer and the sync and header at an
+# h of 100; in one go (False) 0.08 s of pilot, those and the bridge
+TIME_BLOCK = {True: 0x096b84, False: 0x01a52c}
 PMIN = 208                      # every pulse: the writer's edge loop needs 104 cycles a half
 DIBIT_IRQ = 96                  # the core's interrupt per pulse, 2 bits a pulse, worst
 GAMES = ('flappy', 'crossy')
@@ -130,12 +134,18 @@ def best_set(h_min, pmin, share=None):
 
 
 def choose(d, h_min, share, pmin=PMIN):
+    """choose_cyc without the cycles"""
+    return choose_cyc(d, h_min, share, pmin)[1:]
+
+
+def choose_cyc(d, h_min, share, pmin=PMIN):
     """phase 2: the quickest coding for block d, as slopload.py's
     choose_coding but with one key for 2 bits a pulse (each position's
     best): candidates (cycles, h, m, prefix, key) for every set with h from
     h_min and every pulse PMIN or longer, by cycles; with a module (share, a
     percentage) the first that keeps the loader within it in every frame's
-    worth of tape. Returns (h, m, prefix, key, body classes)."""
+    worth of tape. Returns (its body's cycles as the candidates count them,
+    h, m, prefix, key, body classes)."""
     chk = T.xor_all(d)
     sets = S.block_sets(h_min, pmin)
     pkey = T.best_prefix_key(d)
@@ -169,8 +179,8 @@ def choose(d, h_min, share, pmin=PMIN):
                 if not share_ok([(4 * m + 2 * x) * h for x in sums], [per] * len(body), share):
                     continue
         if pfx:
-            return h, m, True, k, pcl + [0] * (-len(pcl) % 4)
-        return h, m, False, k, T.turbo_classes(body)
+            return cyc, h, m, True, k, pcl + [0] * (-len(pcl) % 4)
+        return cyc, h, m, False, k, T.turbo_classes(body)
     raise S.Fail("no coding keeps the loader within the module's share")
 
 
@@ -539,7 +549,7 @@ def setup(show, game=None, music=None, prog=(0x0801, 0x0802), wait=False, fade=F
         head[26] = 0                    # (+26: plan(), from what loads while it runs)
         kept = head[27] if len(head) > 27 else 0
         if len(head) > 28 and kept & 0x2c:  # +28: the tool's options it keeps (bits 1, 5, 3;
-            head[28] = head[28] & 0xd5 | (0 if b else ending_bits(kept, wait, waitgame, count))
+            head[28] = head[28] & 0x55 | (0 if b else ending_bits(kept, wait, waitgame, count))
         if stage:                           # (+28 bit 4: the tune playing already)
             head[28] |= 0x10
         if drawin:                          # (+28 bit 6: its screen and bitmap after it starts)
@@ -560,7 +570,7 @@ def setup(show, game=None, music=None, prog=(0x0801, 0x0802), wait=False, fade=F
             bh[26] = 0
             bk = bh[27]
             if bk & 0x2c:
-                bh[28] = bh[28] & 0xd5 | ending_bits(bk, wait, waitgame, count)
+                bh[28] = bh[28] & 0x55 | ending_bits(bk, wait, waitgame, count)
             if m is not None and bk & 0x10 and not late:
                 bh[28] |= 0x10
             bd = b['parts'][0][1]
@@ -616,9 +626,10 @@ def setup(show, game=None, music=None, prog=(0x0801, 0x0802), wait=False, fade=F
 def ending_bits(kept, wait, waitgame, count):
     """a module's +28 bits for the tool's options it keeps (its +27,
     kept): bit 1 -wait (SPACE: +27 bit 2), bit 5 -waitgame (a game's end:
-    +27 bit 5), bit 3 -countdown (+27 bit 3)"""
+    +27 bit 5), bit 3 -countdown (+27 bit 3), and with it bit 7 for the
+    count as time (count 2: the menu's "3 the time to load")"""
     return ((2 if wait and kept & 4 else 0) | (0x20 if waitgame and kept & 0x20 else 0)
-            | (8 if count and kept & 8 else 0))
+            | (8 if count and kept & 8 else 0) | (0x80 if count == 2 and kept & 8 else 0))
 
 
 def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
@@ -709,6 +720,17 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
     gb = []
     lb = chunks(live_r, prg, prg_addr)
     total = sum(len(d) for _, d in lb)
+
+    def live_secs():
+        """the count as time (+28 bit 7): the seconds the blocks that load
+        while the module runs take, 255 at the most, as SlopLoad 64's
+        timepass sums them: each block's body's cycles as its coding is
+        chosen, and TIME_BLOCK's cycles for what a block has besides;
+        the sum / 65536 / 15"""
+        if phase != 2:
+            raise Refused("the count as time needs the codings chosen (phase 2)")
+        tot = sum(choose_cyc(d, h_live, su['share'], pmin_live)[0] + TIME_BLOCK[bool(stops)] for _, d in lb)
+        return min(255, (tot >> 16) // 15)
     cname = {'table': 'core_stripes', 'flat': 'core_flat', 'block': 'core_flat', 'fx': 'core_fx'}.get(smode, 'core')
     cs = S.sym(cname)
     cb = []
@@ -751,7 +773,7 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
         gb[k] = (a, bytes(d), io)
         a, d = cb[0]
         d = bytearray(d)
-        d[26] = min(255, -(-(total + 2) // 254))
+        d[26] = live_secs() if d[28] & 0x80 else min(255, -(-(total + 2) // 254))
         cb[0] = (a, bytes(d))
     elif show == 'module':
         # header +26: the disk blocks its counter counts down, those that
@@ -759,7 +781,7 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
         k = next(i for i, (a, d, io) in enumerate(gb) if a == su['module']['addr'] and d[:4] == b'PLG1')
         a, d, io = gb[k]
         d = bytearray(d)
-        d[26] = min(255, -(-(total + 2) // 254))
+        d[26] = live_secs() if d[28] & 0x80 else min(255, -(-(total + 2) // 254))
         gb[k] = (a, bytes(d), io)
     last = T.F_GAMEREADY | (0 if lb else T.F_MAINEND)   # (no program while it runs: it ends the main load)
     if stg:                                      # the player's hand-over (SlopLoad 64's mkcore): when

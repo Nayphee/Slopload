@@ -105,14 +105,77 @@ Turbo Control set to "U64 Turbo Registers" (the pauses between blocks
 should be shorter), and on a C128 in C64 mode. A SuperCPU only makes .tap
 files (test 4's first half).
 
+**10. DECK-CHECK** (on the C side, `slopload64-c.d64`, and the .d81):
+which speed this deck can take, found on the C64 alone. A cassette you
+can write over, wound past its clear leader.
+
+    LOAD"DECK-CHECK",8
+    RUN
+
+**1** (write): RECORD and PLAY when asked; a minute and a half, the
+screen off. Rewind. **2** (read): PLAY when asked; the border shows the
+pulses, and it ends by itself after the last set. It should say **SETS
+READ 19 OF 19**, the tape's speed within a few tenths of 100%, wow and
+flutter, and two speeds. `1` there lists every set: its margin (in
+cycles) should grow down the list. Then master test 1's tape at the
+speed it names for a module and load it; and again two speeds faster,
+which should be where errors begin. **4** (check) with test 1's
+cassette, rewound: every block OK, ITS END READ. **3** (watch) with a
+commercially duplicated original, from its start: over its leader the
+picture should be one narrow peak a few columns wide, the pulse near
+370 cycles; over its data, the commonest pulse with the others counted
+apart. (Only look: turning the head's screw is for a deck you mean to
+align.)
+
+The speed it names holds for tapes written and loaded on this deck: a
+tape written and read on one deck carries that head's tilt both ways,
+so the test tape says nothing of the head's alignment. A tape meant for
+other people's decks should be written on a deck first aligned to a
+commercially duplicated original.
+
+What VICE can't show and this test does: how the numbers move from one
+run to the next on the same cassette (read it three times), and whether
+the speed it names is the one that loads on this deck. On a C128 in C64 mode and an
+Ultimate the same; a SuperCPU is refused.
+
+**11. The alignment section** (`masters/align-demo.tap`, made on the PC
+with `-align 30`; write it with the TAP writer). LOAD. After the KERNAL's
+part and a short load, **ALIGN** should show four peaks and a MARGIN.
+What VICE can't show: what a real deck's margin is (the emulator's is 91
+to 92), whether the four peaks stand apart, and what the head's screw
+does to them: an eighth of a turn each way and back, watching the bar
+and the BEST mark. When the signal ends the C64 should come up as if
+switched on, type LOAD by itself, and load the program (Chute-Load on
+the way). Stop the deck during the signal: PRESS PLAY ON TAPE.
+
+**12. SlopLoad 64's time count:** as test 1 with a game module, and at
+the question of the number by its loading bar, **3**. It reads the
+program once more first (a row of dots). Loading the tape, the status
+line should count minutes and seconds down to 0:00 as the program
+comes in, near enough to a watch.
+
+**13. The TAP reader** (the C side, `slopload64-c.d64`, and the .d81;
+an REU, and a drive with room: a 1581 or an SD2IEC). `LOAD"TAPREADER",8`,
+RUN, PLAY with test 1's cassette in, STOP on the deck at its end. It
+should say about how long the tape was; give it a drive and a name.
+The file it writes is the one worth sending back (see below), and the
+TAP writer should write it to another cassette that loads.
+
+**14. A game's later files** needs a game that calls the level loader
+(`-levels`): there is none among the test files yet. `tests/levelcheck.py`
+has a small one in its source.
+
 ## What to send back
 
 For each test: PASS or FAIL, any **TAPE ERROR** on the status line (or a
 red border with the screen off), anything that looked wrong, and roughly
-how long the writing took.
+how long the writing took. For test 10: both of DECK-CHECK's screens
+(a photo will do) from each read, and which speeds then loaded.
+
+For test 11: the margin it shows, and whether the screw moved it.
 
 If you can dump a cassette back to a .tap (TAPuino, DC2N, an Ultimate's
-tape capture), the dump of test 1's cassette is the most useful thing of
+tape capture, or test 13's TAP reader), the dump of test 1's cassette is the most useful thing of
 all: `python3 tools/seamcheck.py dump.tap` shows how your deck took each
 motor stop, and the dumps show how close to the tool's timing the pulses
 came back.

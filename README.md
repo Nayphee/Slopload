@@ -45,7 +45,7 @@ The tool has no modules or tunes of its own: a module (a game to play
 while it loads, a loading screen) is a `.lm` file and a tune a `.sid`
 (or a `.slm`, or a music editor's PRG tune), given by their paths, yours or the demos that come with
 SlopLoad: the modules in `build/modules/` (`flappy.lm`, `crossy.lm`,
-`squeeze.lm`, `rubble.lm`, `bounce.lm`, `ozgold.lm`, `petscii.lm`, `template.lm`) and the tunes in
+`squeeze.lm`, `rubble.lm`, `bounce.lm`, `chute.lm`, `mix.lm`, `ozgold.lm`, `petscii.lm`, `template.lm`) and the tunes in
 `music/build/` (`enigma.sid`, `slopload.sid`, `ozgold.sid`).
 
 ```bash
@@ -124,6 +124,44 @@ in it starts, a game in progress too; with `-wait`, on SPACE; with
 tune given with
 `-sid`. On SlopLoad 64 it is `bounce-load.lm` on the tool's disk.
 
+`-module build/modules/chute.lm` gives **Chute-Load**: a plane crosses
+the top of the sky, and fire on the joystick in port 2 jumps. He falls
+free for a moment, then his canopy opens by itself: left and right steer
+a little, up slows his fall, down sinks fast. The wind carries him: the arrows on the top
+line show which way it blows and how hard (one to three, or a dash for
+calm), the windsock and the clouds show it too, and it changes as he
+comes down. The strongest wind is more than the steering can hold, so
+the jump has to be made upwind. Gulls cross the sky in their own lanes,
+and one touch tumbles him. Land on the target: its black mark scores
+500, the rest of its middle 200, its outer cells 100; the grass costs a
+man, and so does a gull. Three safe landings and the next level comes:
+stronger winds that change more often, more and faster gulls, a faster
+plane, a narrower pad, another sky. Three men a game (fire starts the
+next); the best score stays while the tape loads. Once the program is in
+it starts, a jump in progress too; with `-wait`, on SPACE; with
+`-waitgame`, when a game ends. Sound effects only, on voice 3, beside a
+tune given with `-sid`. On SlopLoad 64 it is `chute-load.lm`, on the C
+side (the first disk is full) and the 1581 disk.
+
+`-module build/modules/mix.lm` gives **Mix-Load**, not a game but a
+mixing desk for the tune that plays while the tape loads (give one with
+`-sid`). Seven faders: voices 1, 2 and 3, each straight out (DRY) or
+through the filter (FLT); the filter's kind (OFF, LOW, BND for band,
+HI); its cutoff and its resonance; the volume. The stick in port 2
+works it: left and right choose a control, up and down turn it (hold
+for more), fire puts it back as it was. Send a voice through the filter
+and sweep the cutoff; switch the filter OFF and the voices sent to it
+fall silent, which is how a voice is muted. Where the tune is in
+SlopLoad's own player (the demo tunes are), voice 3 has a third place,
+OFF, and the player leaves it out. Nothing changes until the stick is
+first moved: until then the tune plays as its author had it. Any tune
+can be mixed, since the desk's settings are written to the sound chip
+straight after each of the tune's own steps; a tune that works its own
+filter loses that to the desk once you take it. When the program is in,
+the music fades as always and the desk lets go. It keeps `-wait` and
+the counters (`-countdown`, `-timeleft`). On SlopLoad 64 it is
+`mix-load.lm`, on the C side and the 1581 disk.
+
 `-module build/modules/ozgold.lm` isn't a game: it is **OZ GOLD**, a loading screen in the
 style of U.S. Gold's Novaload one, for Australians. The Australian flag
 in PETSCII (the C64's own character set), OZ GOLD in U.S. Gold's own
@@ -182,6 +220,34 @@ python3 tools/slopload.py prog.prg prog.tap -module myscreen.petmate \
   reaches into the screen's memory loads that part after it, with the
   screen off). Draw `BLOCKS TO LOAD` (and a box, as U.S. Gold did) on the
   screen yourself, and leave the three cells for the digits.
+- **More pages** (`-pages FILE,FILE...`): a game's instructions to read
+  while it loads. The screen is page 1; the player turns to the next
+  with the stick in port 2 (right or fire: the next, and from the last
+  round to the first; left: the one before), or with `-pagetime N` the
+  pages follow by themselves, N seconds each. A page is a whole PETSCII
+  screen, so it can be text, a picture or both: each FILE is a screen
+  (`.pet`, `.petmate`, `.c`) or a text file, which may be several pages:
+  - **`.txt`**, plain text: each line wrapped at 38 columns, `# TITLE`
+    a heading in white, a line starting with four spaces kept as it is
+    in light blue, a line of three or more dashes a new page. Lower and
+    upper case, on black. With more than one page the bottom row says
+    which page it is. Rows 0 and 23 stay empty: a counter fits there
+    (`-counter 0,36`).
+  - **`.seq`**, a C64 text file as an editor on a C64 saves one: a line
+    a row, its colour codes obeyed, RVS, a CLR or a 26th line a new
+    page. PETSCII-LM on a C64 reads the same files the same way.
+  The screen itself may be a text file: `-module instructions.txt` is a
+  module of its pages. A new page is drawn from its top row down in five
+  or six frames, each row written only while the beam is clear of it, so
+  no row is ever shown half old and half new. All pages are in the first
+  one's character set, border and background. About 4.5 KB of pages fit,
+  packed: nine or so of text, fewer of pictures; the tool says how much
+  is used. Not with a scrolling message (put it on a page) or a font of
+  their own. `modules/petscii/pages.txt` is one to try:
+
+  ```bash
+  python3 tools/slopload.py prog.prg prog.tap -module modules/petscii/pages.txt -counter 0,36 -timeleft
+  ```
 - **Novaload's screech** (`-screech`): the noise Novaload made as it
   read its data. Its loader set voice 1 to a sawtooth at full volume and
   stored every byte it loaded into the voice's frequency too, so the
@@ -250,15 +316,20 @@ part that falls in the module's memory) loads after it.
 | `-show MODE` | from `-module` and `-sid` | `module`, `none` or `music`, and seldom needed: with `-module` the module shows; without, a `-sid` tune plays alone with the screen off; with neither, nothing (below) |
 | `-wait` | | once the program is in, it starts only on a key: with a picture, PRESS SPACE OR FIRE across its bottom row, and it starts on one; with a module, SPACE alone: a game plays on, game after game, OZ GOLD and PETSCII screens hold at 000 (below) |
 | `-waitgame` | | with a game module: once the program is in, the player plays on to the end of the game, which starts the program (not with `-wait`) |
+| `-also FILE,...` | | more files loaded with the program, each a `.prg` at its own load address: a game's code and its data, a BASIC program and the machine code it calls. One program on the tape; it starts as the first file says (below) |
+| `-levels FILE,...` | | files the program loads later, itself: a game's levels. Each a `.prg`, after the program on the tape; with `-levelsat` (below) |
+| `-levelsat ADDR` | | where the level loader goes: under 400 bytes of code that load with the program, for it to call |
 | `-countdown` | | with a game module: its status line shows the blocks still to load, counting down to 000, in place of the percent (below) |
+| `-timeleft` | | with a module that counts (a game's status line, a PETSCII screen with a counter): the time still to load in place of the blocks: minutes and seconds on a game's status line ("2:31"), the seconds on a screen's counter ("151"); 4:15 at most (below) |
 | `-fade` | | kept for old command lines: every module's music fades out at the end now (below) |
 | `-drawin` | | with a picture as the first module: it starts first, its bitmap cleared, and draws in as its colours, screen and bitmap load (about 5-8 seconds more at speed 0; below) |
 | `-sprite FILE` | | with a picture: one or two loading sprites over it; `-spritepos X,Y`, `-spritecolours C,C,...`, `-spritespeed N`, `-spritemc A,B`, `-spriteexpand` (below) |
-| `-module FILE\|none` | `none` | what shows while it loads, a file: a `.lm` (the demos: `build/modules/flappy.lm`, `crossy.lm`, `squeeze.lm`, `rubble.lm`, `bounce.lm`, `template.lm`, `ozgold.lm`, `petscii.lm`, `hello.lm`; your own: MODULES.md, LMGUIDE.md), a module's `.prg` with its `.parts.json` beside it, a PETSCII screen (`.petmate`, `.pet`, Marq's `.c`), or a picture (Koala, Art Studio, Doodle or any of PICTURE-LM's 16 formats: below), each made into its module there and then; `none`: no module |
+| `-module FILE\|none` | `none` | what shows while it loads, a file: a `.lm` (the demos: `build/modules/flappy.lm`, `crossy.lm`, `squeeze.lm`, `rubble.lm`, `bounce.lm`, `chute.lm`, `mix.lm`, `template.lm`, `ozgold.lm`, `petscii.lm`, `hello.lm`; your own: MODULES.md, LMGUIDE.md), a module's `.prg` with its `.parts.json` beside it, a PETSCII screen (`.petmate`, `.pet`, Marq's `.c`), or a picture (Koala, Art Studio, Doodle or any of PICTURE-LM's 16 formats: below), each made into its module there and then; `none`: no module |
 | `-speed N` | 0 | -12 (the most margin) to 13: slushload's speed scale, and below it (below) |
 | `-bootspeed N` | as `-speed` | the same for the parts loaded with the screen off |
 | `-scroll TEXT` | | with a PETSCII screen: a scrolling message; `-scrollrow N` (default 24), `-scrollspeed N` (1-4, default 2), `-scrollcolours HEX` (its row's colours, a hex digit a column from column 1, repeated; default: the screen's) |
 | `-counter ROW,COL` | | with a PETSCII screen: a block counter's three digits there |
+| `-pages FILE,...` | | with a PETSCII screen: more pages after it, turned with the stick in port 2 while it loads (right or fire the next, left the one before): screens or text files (`.txt`, `.seq`); `-module` may be a text file itself. `-pagetime N`: each gives way to the next after N seconds (above) |
 | `-font FONT.64c` | | with a PETSCII screen: drawn in a font of its own (a `.petmate` screen in an imported font brings it with it) |
 | `-screen N` | 0 | with a PETSCII screen from a `.petmate` or `.c` file that holds several: which one (0 the first) |
 | `-screech` | | with a PETSCII screen: Novaload's loading noise, each byte of the program as it loads played as the pitch of a sawtooth on voice 1 (below) |
@@ -278,6 +349,7 @@ part that falls in the module's memory) loads after it.
 | `-nomotor` | off | for players the C64 can't stop (CD, MP3, PC): see below |
 | `-blocksize N` | 4096 | bytes per block; a tape error costs rewinding about one block |
 | `-leader N` | 27136 | KERNAL leader pulses (the standard 10 seconds) |
+| `-align SECONDS` | | an alignment section first on the tape, 10 to 600 seconds: a picture of the tape's own pulses as the player's deck reads them, to set the head's screw by (see "Real cassettes") |
 | `-precomp FILE` | | pulses written against a measured deck (see below) |
 | `-hires` | | exact cycle counts in the .tap |
 | `-rate N` | 44100 | sample rate of a .wav or .mp3 |
@@ -395,6 +467,24 @@ memory (the module must end the moment the rest is in).
 
 ```bash
 python3 tools/slopload.py mygame.prg mygame.tap -module build/modules/crossy.lm -sid music/build/slopload.sid -wait -countdown
+```
+
+`-timeleft` counts time, not blocks: the minutes and seconds still to
+load on a game's status line ("2:31", down to 0:00), or the seconds on a
+PETSCII screen's counter ("151": write SECONDS TO LOAD beside it, not
+BLOCKS). The tool takes the time from the tape it has just built: the
+seconds that the part loading beside the module lasts, to the nearest
+one. The module then shows the share of them still to come, going by
+how much of the program is in. Blocks differ a little in how fast they
+load, so the count runs a second or two ahead of the tape or behind it
+in between, and meets it at the end. Stop the tape and the count stops
+with it. It shows 4:15 at most, which is longer than any program takes
+beside a module. A module made before this release shows the seconds as
+three digits; in a chain the first module's count is the second's
+loading time. SlopLoad 64 doesn't offer it yet.
+
+```bash
+python3 tools/slopload.py mygame.prg mygame.tap -module build/modules/chute.lm -timeleft
 ```
 
 **Loading sprites: `-sprite FILE`.** One or two sprites over the picture,
@@ -764,6 +854,94 @@ those minutes don't reach moved too (`-song N` for one, `-info` to see
 what would move). It works for most tunes; one that builds addresses in
 a way it can't follow is reported, and stays where it was.
 
+### A program in more than one file: `-also`
+
+Many programs are a short loader and the files it loads: the game's
+code, its graphics, a BASIC program and the machine code it calls.
+`-also` puts them on the tape as one program:
+
+```bash
+python3 tools/slopload.py game.prg game.tap -also code.prg,data.prg -module build/modules/chute.lm
+```
+
+Each file goes where its own load address says, as if it had been
+loaded on its own; the files may be anywhere from $0801 to $FFF9, under
+the ROMs and the I/O too, and must not share memory. The first file is
+the one that starts: RUN, or `-start ADDR`. What a file of the game used
+to load itself, it now finds in memory, so take its own LOADs out of the
+first file. Parts that fall in the module's memory load after it, as
+they do for one file. SlopLoad 64 takes one file.
+
+A game that loads again later, a level at a time, is another matter:
+`-levels`, next.
+
+### A game's later files: `-levels`
+
+A game too big for memory loads its levels as it goes. `-levels` puts
+those files on the tape after the program, and `-levelsat` puts a small
+loader in memory for the game to call:
+
+```bash
+python3 tools/slopload.py game.prg game.tap -levels level1.prg,level2.prg,level3.prg -levelsat 0xc000
+```
+
+Each file is a `.prg`: it loads where its own load address says. The
+tool prints where the loader is (378 bytes from the address given, here
+`$C000-$C179`) and the files with their numbers. In the game:
+
+```
+        lda #1          ; the file wanted: 0 is the first of -levels
+        jsr $c000       ; the level loader
+        ; back: the file is in memory, the carry clear,
+        ; x/y the address after its last byte
+```
+
+The loader starts the motor, finds the file, loads it and stops the
+motor; the tape stands still until the next call. The player leaves PLAY
+down all the while.
+
+- **The files come in the tape's order.** A file before the one asked
+  for is passed over, so a game may skip one. A file behind on the tape
+  can't be reached without the player: when a later file's header comes,
+  the border turns red and the loader goes on looking, which is the
+  moment for the player to rewind. A game that asks for an earlier file
+  (level 1 again after the last) should say so on its screen first:
+  after the tape's last file nothing more comes to tell the loader.
+- **A tape error** (a file's check byte wrong) also turns the border red
+  (pink where `-stripes 2` made the border red), and the loader waits
+  for the file to come again: rewind a little, as with the main load. It
+  never gives up, and it has no key to leave by.
+- **While it loads** the screen is off and the border shows the loading
+  lines (none on a tape with a plain border); interrupts are off.
+- **What it puts back:** `$01` (with the motor off), `$D011` (with bit 7
+  clear: a raster interrupt's line under 256), `$D015` and `$D020`, and
+  the interrupt flag. It uses no zero page: its few variables are in its
+  own 378 bytes.
+- **What it takes:** both of CIA 2's timers, which it leaves stopped
+  with CIA 2's interrupts off, and CIA 1's timer B. CIA 1's timer A and
+  its interrupts are left alone, so the KERNAL's own interrupt, or a
+  game's on that timer, carries on after a load. A game with its own use
+  of the other timers sets them up again.
+- **Where things may be:** the loader anywhere the program's files
+  aren't, outside the loader's own memory ($0000-$07FF) and the I/O
+  ($D000-$DFFF). If the game switches ROMs in over it, it must switch
+  them out before the call. A level anywhere from $0200 up but under the
+  I/O, and not over the level loader; under the BASIC ROM and the KERNAL
+  is fine (it loads with them switched out).
+- **A game on the KERNAL's interrupt:** the KERNAL starts the motor
+  whenever PLAY is down and its flag at `$C0` is zero. The flag is set
+  when a SlopLoad tape has loaded and stays set while PLAY stays down. A
+  player who stops the deck and presses PLAY again clears it: a game
+  that keeps the KERNAL's interrupt can store 1 in `$C0` now and then,
+  or the tape runs on.
+- **Speed:** the files are written at `-bootspeed` (`-speed` if not
+  given), 2 bits a pulse, each behind two seconds of pilot from which
+  the loader takes the deck's speed.
+
+Not with `-nomotor` (a CD or MP3 player can't be stopped between files)
+and not on a tape side. SlopLoad 64 doesn't have it. `tests/levelcheck.py`
+has a small game that uses it.
+
 ### How big things can be
 
 - **The program:** one file, $0801-$FFF9 for a BASIC-started one: 250
@@ -901,7 +1079,8 @@ python3 tools/slopload.py -calibrate cal.tap
 ```
 Every speed's test pulses, about 100 seconds. Record cal.tap to a cassette
 on the deck you'll use, then dump that cassette back to a .tap (TAPuino,
-DC2N, the Ultimate's tape capture...).
+DC2N, the Ultimate's tape capture, or the TAP reader on a C64 with an
+REU: see "SlopLoad 64").
 
 ```bash
 python3 tools/slopload.py -analyse dump.tap -out deck.json
@@ -917,6 +1096,58 @@ python3 tools/slopload.py mygame.prg mygame.tap -speed N -bootspeed M -precomp d
 ```
 Each pulse is written shorter or longer by what that deck was
 measured to do to it after the pulse before.
+
+### A deck's head set to the tape: `-align`
+
+A tape plays best on the deck that recorded it. On another deck the
+head may sit at a slightly different angle, which dulls the short pulses
+first, and a tape that loads at home fails elsewhere. `-align` gives
+the player the means to set their deck to your tape:
+
+```bash
+python3 tools/slopload.py mygame.prg mygame.tap -align 45
+```
+
+The tape then starts with a small program of its own, **ALIGN**, written
+at the slowest speed there is (-12: the one a head out of line is most
+likely still to read),
+and after it 45 seconds (10 to 600) of the tape's own hardest pulses:
+the four lengths of whichever pulse set on the tape has the shortest
+pulse, in every order of three. The player types LOAD as always. ALIGN
+comes up after about 27 seconds and shows those pulses as the deck reads
+them:
+
+- **Four peaks**, one for each pulse length, with a line between each
+  two where one length would be taken for the next. A deck in line with
+  the tape shows four thin bars; a head out of line spreads each into a
+  heap that leans towards its neighbours.
+- **MARGIN**, as a number and a bar: of the way from a pulse's place to
+  the line, how much the worst pulse of the last 128 still had. 100 is
+  a pulse dead on its place; at 0 a pulse is on the line and the tape
+  won't load. In an emulator a clean tape shows about 90 (the rest is
+  the C64's own timing); a real deck's scatter takes more. **BEST** is the most it has
+  been, with a mark under the bar: turn the screw a little, watch the
+  bar, and come back to the mark when it starts to fall.
+- **OTHERS**: pulses that fit none of the four (noise, a dropout).
+- **SIGNAL**: about how long the pulses still go on.
+
+When the signal ends, ALIGN leaves: the C64 comes up as if just switched
+on, with LOAD already typed, and the program loads the usual way (FOUND
+and all). Nothing has to be pressed. If the deck is stopped meanwhile
+it says PRESS PLAY ON TAPE and waits, so the signal can be rewound and
+played again. On a deck so far out that nothing was read at all, press a
+key once the signal is over.
+
+What it costs: ALIGN's own load, the signal, four seconds of silence,
+and the program's KERNAL part a second time, about a minute with a
+30-second signal. The deck's speed is taken out first, as the loader
+takes it from each block's pilot, so the picture shows the head and the
+tape and not the motor. On a tape side (`-tapeside ... -align 30`) each
+side starts with one section. It shows what the loader will meet; it
+doesn't say which way to turn. On a 1530 the screw is reached through
+the small hole above the keys, with the tape playing; turn it a little
+at a time. None of this has been tried on a real deck yet. SlopLoad 64 doesn't write this section; DECK-CHECK's
+line 3 shows any tape's pulses in a simpler picture.
 
 ## Tape sides: many programs on a cassette
 
@@ -957,6 +1188,66 @@ that doesn't on a tape of its own, with `-start`). A side can be a .wav
 or .mp3 instead, for recording from a PC; each program is checked by
 decoding its tape again, and the sound against its margins as usual.
 
+## An inlay for the cassette
+
+`tools/inlay.py` makes the card that goes in the cassette's case, and
+its labels, from the tapes themselves:
+
+```bash
+python3 tools/inlay.py games games-1A.tap games-1B.tap -title "THREE GAMES" -picture pictures/slopload.koa -labels
+```
+
+It reads each tape (a side each: one program, or a whole `-tapeside`),
+decoding every block as `slopload.py -info` does, and writes the card at
+its real size, to print at 100%, cut out and fold:
+
+- **`games.pdf`**: a page each for the outside, the inside and (with
+  `-labels`) the labels, on A4 unless `-paper` says otherwise;
+- **`games.png`**: the outside at 600 dots an inch: the back flap, the
+  spine and the front side by side, crop marks at the corners and fold
+  marks at the spine's edges, all outside the card;
+- **`games-inside.png`**: the card's other face, mirrored so that the
+  two line up printed back to back: for each side, every program's name,
+  where it starts (minutes and seconds from the tape's start) and how
+  long it takes to load;
+- **`games-labels.png`**: the cassette's two labels, 89 x 42 mm each.
+
+The card is the standard J-card: 101.6 mm tall, its front 65 mm wide,
+its spine 12.7 mm, its back flap 16 mm. The front has the picture and
+the title, the spine the title, the flap a few lines of text.
+`build/inlay/games.png` is one made here (with the tapes it is of,
+`games-1A.tap` and `games-1B.tap`).
+
+| option | default | |
+|---|---|---|
+| `-title "TEXT"` | a single program's name on tape | the cassette's title: on the front, the spine and the labels, in SlopLoad's own font (capitals, digits and `! % ' , - . : ?`) |
+| `-publisher "TEXT"` | none | who it is from: a second line on the front, the spine and the labels |
+| `-picture FILE` | coloured bars | the front's picture: a C64 picture in any format `-module` takes as a picture (Koala, Advanced Art Studio, Doodle, Art Studio and the rest), each of its pixels a whole number of dots in the C64's colours; or a `.png` or `.jpg` |
+| `-text "LINE"` | how to load a tape | a line for the back flap; several `-text`, several lines (four fit); `-text ""` for none |
+| `-counter M:SS=N` | | your deck's counter read N at M:SS from the tape's start: the lists get a counter reading for each program, an estimate (below) |
+| `-tape CNN` | C60 | the cassette's length, for that estimate |
+| `-labels` | | the two labels too |
+| `-colours P,I` | 6,14 | the card's colour and its ink's, C64 colour numbers (blue and light blue) |
+| `-font FILE.ttf\|none` | one found on the computer | the small text's font; `none`: SlopLoad's own font for everything |
+| `-paper a4\|letter\|card` | a4 | the PDF's page; `card`: the card with its marks and nothing round it |
+| `-dpi N` | 600 | 300 to 1200 |
+| `-flap MM` | 16 | the back flap's width |
+
+The counter column is an estimate, and says so on the card. A deck's
+counter turns with the take-up reel, which fills as the tape plays, so
+it counts more slowly the further in the tape is. The tool works out the
+reel's turns from the tape's speed and thickness (a C90's tape is
+thinner than a C60's: `-tape`) and scales them to your reading; give two
+or three readings (`-counter` again) and it fits them all. It takes the
+counter as 000 where the recording starts, with the tape wound back.
+Decks differ, and so do their belts: check a few against the tape.
+
+It refuses a tape that isn't SlopLoad's or doesn't decode, more than two
+sides (an inlay is one cassette's), several programs with no `-title`,
+a title too long to print at 1.5 mm, and more lines or programs than
+the card holds (about 35 programs). It needs Python's imaging library
+(Pillow), which the mastering tools don't.
+
 ## SlopLoad 64: mastering on a C64
 
 SlopLoad 64 is the mastering tool as a C64 program, for when there's no
@@ -992,6 +1283,14 @@ can go on a tape.
   itself, and what a module's writer needs: PRG-LM, the demo module
   `HELLO-LOAD.LM`, and its source and the least module's as text files
   for an assembler (`HELLO.S`, `LEAST.S`). Below: NOTES, and PRG-LM.
+- The C side, `build/slopload64-c.d64`, a second disk's first side (the
+  .d81 has it too), for what the first two have no room for: PAGES-LM,
+  which makes a game's instructions into pages to read while it loads
+  (below), with `PETSCII.LM` to build them on, a text file of pages to
+  try (`PAGES.SEQ`) and the module it makes (`PAGES.LM`); DECK-CHECK
+  (which speed your deck can take, below); the TAP
+  reader, which saves a cassette as a .tap file (below); a sixth
+  game, `CHUTE-LOAD.LM`; and a mixing desk for the tune, `MIX-LOAD.LM`.
 - The program to master, on any disk in any drive (8 to 30). One file,
   as for the PC tool: $0801-$FFF9.
 - If you want them, on any disk: a module (a `.lm` file), a SID
@@ -1040,7 +1339,7 @@ an SD2IEC's `CD:FOLDER`...), and the drive's answer is shown
 |---|---|---|
 | 1 | program | its drive [8] and file name (`$` lists the drive's files, `$:A*` those starting A, then it asks again; `@` alone its status and commands; RETURN alone keeps the program there is, and its drive). SlopLoad 64 reads it through once and shows its address and length (`$0801-$9A1C, 37404 BYTES`). A program outside $0801-$FFF9 is refused. One that doesn't load at $0801 is asked **not at $0801: its start, sys** [its load address] (the menu shows `SYS $1000` after its addresses); one at $0801 starts with RUN. |
 | 2 | name | the name on tape: what the KERNAL shows after FOUND (16 keys). Control keys are kept as they are typed (CLR, HOME, the colours, RVS ON...), so `{CLR}{WHITE}MY GAME` clears the screen and turns the text white as the file is found; on the menu they show as quote mode shows them (reversed). RETURN alone: the program's name. The PC tool takes the same with `-filename "{clr}{white}my game"` ({name} or {n}, n a code). |
-| 3 | module | what shows while it loads: a game, a loading screen or a picture, as a `.lm` file (PICTURE-LM makes a picture's). Its drive, then the `.lm` files there, numbered (the first 16; another by its name); a number or a name. Then, if it keeps them and ends the load, **once the program is in, it starts: 1 at once, 2 when space is pressed, 3 when the game ends** [1] (only what it keeps is offered: OZ GOLD and PETSCII-Load 1 and 2; `+SPACE`, `+END`; the PC tool's `-wait`, `-waitgame`), and **the number by the module's loading bar: 1 the percent loaded, 2 the blocks still to load** [1] (`+BLOCKS`, `-countdown`). With a tune on line 5, the music question too (line 5's). 0 (as the drive, or from the list): none. Another module here clears line 4. |
+| 3 | module | what shows while it loads: a game, a loading screen or a picture, as a `.lm` file (PICTURE-LM makes a picture's). Its drive, then the `.lm` files there, numbered (the first 16; another by its name); a number or a name. Then, if it keeps them and ends the load, **once the program is in, it starts: 1 at once, 2 when space is pressed, 3 when the game ends** [1] (only what it keeps is offered: OZ GOLD and PETSCII-Load 1 and 2; `+SPACE`, `+END`; the PC tool's `-wait`, `-waitgame`), and **the number by the module's loading bar: 1 the percent loaded, 2 the blocks still to load, 3 the time to load** [1] (`+BLOCKS`, `-countdown`; `+TIME`, `-timeleft`). With a tune on line 5, the music question too (line 5's). 0 (as the drive, or from the list): none. Another module here clears line 4. |
 | 4 | second | a second module, after the first (a chain: below), chosen the same way; 0: none. It needs a module on line 3 first (`CHOOSE A MODULE FIRST (3)`). Then the ending and number questions (as line 3's), if it keeps them: it ends the load. With a tune on line 5, the music question (line 5's). |
 | 5 | music | a tune: its drive, then the `.slm` files there; a number or a name. 0 (as the drive, or from the list): none. A `.sid` is refused with `A .SID: SID-SLM MAKES THE .SLM`: run SID-SLM on it first (below), as for a PRG tune from a music editor (`NOT A .SLM`). It fades out at the end, as every module's tune. With a module on line 3, **the music starts: 1 before the modules load, 2 with the first module, 3 with the second module** [1] (3 only with a second on line 4; the PC tool's `-musicstart before`, `first`, `second`). 1, the default, has SlopLoad's own player play it while the module loads, so it plays through the whole load; the menu shows `+MODULE` or `+SECOND` for the others. A module that doesn't keep a tune playing on, or one over 10 KB (a picture from PICTURE-LM), starts it itself, and mastering says so; a picture made to draw in (PICTURE-LM's line 9) needs no player: it starts first and plays the tune itself before its screen and bitmap load. |
 | 6 | speed | -12 (the most margin) to 13 [0]: as `-speed` (see Speeds, and Real cassettes for finding what your deck carries). Type a minus for a speed below 0. |
@@ -1120,7 +1419,7 @@ before only needs renaming): a module written to the standard in
 the OZ GOLD loading screen (a PETSCII screen: choose `ozgold.slm` on
 line 5 for its medley), and `petscii.lm`, another
 PETSCII screen; the B side has `hello-load.lm` too, LMGUIDE.md's
-balloon); a module of your own goes beside them, or on a disk of
+balloon, and the C side `chute-load.lm`, a sixth game, `mix-load.lm`, a mixing desk for the tune, and `pages.lm`, pages to read); a module of your own goes beside them, or on a disk of
 its own (one you assembled yourself, on the C64 or anywhere: PRG-LM, below, makes its
 `.lm`). A `.lm` is the module alone, with no music: choose a tune (5) to play beside it, as on a PC
 (`-module flappy.lm -sid enigma.sid`). A **PETSCII screen** of your own becomes one with PETSCII-LM
@@ -1130,9 +1429,14 @@ loader allows, and says where its parts go. If the module keeps them, it
 then asks **once the program is in, it starts: 1 at once**, 2 on SPACE (`-wait`:
 a game plays on, a loading screen holds at 000) or 3 at a game's end
 (`-waitgame`), each offered if the module keeps it, and what its status
-line counts, the percentage or **the blocks still to load** (`-countdown`);
-the line shows `+space` or `+end`, and `+blocks`, after the module's
-name. To take the module off again, choose 0 at line 3; 0 at line 4
+line counts: the percentage, **the blocks still to load** (`-countdown`)
+or **the time to load** (`-timeleft`: minutes and seconds on a game's
+status line, seconds on a PETSCII screen's counter);
+the line shows `+space` or `+end`, and `+blocks` or `+time`, after the
+module's name. For the time, SlopLoad 64 reads the program's blocks once
+more before it writes anything (`choosing each block's coding`, a dot a
+block) and adds up what they take on this tape, to within a second or
+two; in a chain the second module counts it. To take the module off again, choose 0 at line 3; 0 at line 4
 takes the second off, and at line 5 the tune.
 
 **Two modules, one after the other** (a chain, the PC tool's `-then`):
@@ -1218,7 +1522,9 @@ line 8.)
   only when it must be (the PC tool moves a tune wherever it costs the
   program least).
 - **Not there:** sound files, precompensation, `-nomotor`, tape sides,
-  and the block size and leader length options. Pictures and their
+  a program in more than one file (`-also`), a game's later files
+  (`-levels`), the alignment section (`-align`), and the block size and
+  leader length options. Pictures and their
   loading sprites are PICTURE-LM's: it makes them into a module that
   SlopLoad 64 takes, in VIC bank 3 (the PC tool picks the bank for a
   picture given as `-module`).
@@ -1332,6 +1638,75 @@ over its first file instead of the .tap itself (whatever the file is
 called), and the writer says `NOT A .TAP FILE`. A real drive or an
 SD2IEC gives the file as it is.
 
+### The TAP reader: a cassette to a .tap
+
+The other way about: `LOAD"TAPREADER",8` (the C side, or the 1581 disk)
+and `RUN`, on a C64, a C128 in C64 mode or an Ultimate 64 with an REU of
+512 KB or more. It says **PRESS PLAY ON TAPE**, then reads the cassette
+with the screen off: every pulse timed by the C64 itself and kept in the
+REU, a byte a pulse as a .tap has them (a 512 KB REU holds about half a
+million pulses, nearly three minutes of a fast tape and more of a slow
+one; a 16 MB one a whole C90 side). It stops when the deck stops
+(press STOP, or let the tape run out on a deck that stops itself) or
+when RUN/STOP is held. It then says what it has (`175 KB, 1:09 OF TAPE`),
+asks for a drive and a file name (`$` and `@` as everywhere; `.TAP` is
+added), and writes a version 1 .tap: the file any emulator, a TAPuino or
+the TAP writer takes. RETURN afterwards writes it again, to another
+disk; another key reads another cassette.
+
+- **How exact:** an edge is timed to 11 cycles, so most pulses (two in
+  three or more, in the emulator) come out as the very byte a perfect
+  dump would have and the rest one either side (8 cycles). A pause
+  is kept to the cycle (to 17 seconds; a longer one is cut to that).
+- **How fast:** it needs about 145 cycles a pulse, enough for a SlopLoad
+  tape's shortest (168 cycles) and for the usual turbo loaders; pulses
+  shorter than that come out with their lengths smeared.
+- **The time before the first pulse** isn't kept, nor the part pulse
+  when the deck stops.
+- **The file is big:** a byte a pulse. A minute of tape is 100 to 200
+  KB, so a 1541's disk holds a minute or so: a 1581, a CMD drive or an
+  SD2IEC for more.
+- It reads what the head gives: a dump from a deck out of line carries
+  that. An NTSC C64 counts its own clock's cycles (3.8% more a pulse
+  than a PAL one), and the file has those.
+- Not with a SuperCPU switched on (it can't reach the cassette port).
+
+### DECK-CHECK: which speed your deck can take
+
+On the C side (and the .d81). A real deck needs margin, and how much is
+the deck's own. The PC tool measures it from a dump of a test tape
+(`-analyse`, under Real cassettes); DECK-CHECK does it with the C64 and
+the datasette alone. `LOAD"DECK-CHECK",8` and RUN.
+
+| line | |
+|---|---|
+| 1 write | a test tape, to a cassette you can write over, wound past its clear leader: every pulse set SlopLoad 64 writes (19), a pilot and 6,156 known pulses of each. A minute and a half; RECORD and PLAY when asked |
+| 2 read | that tape, rewound, read back: PLAY when asked (the screen goes off, the border shows the pulses). Every pulse is timed, and for each set worked out: the tape's speed, wow (its slow drift), flutter (the scatter from pulse to pulse), the margin its worst pulse left, the pulses that would be misread. First what it comes to: **SlopLoad 64's speed (its line 6) for tapes written and loaded on this deck**, with a module and with the screen off. `1` there shows every set's line |
+| 3 watch | any tape's pulses as they come (PLAY when asked; a key leaves): of each 128, the commonest length, how many cycles the pulses about it spread over, how many lie elsewhere, and a picture of them, 2 cycles a column. It knows nothing of what the pulses should be, so any tape will do. **For a head's screw, play a commercially duplicated original** (its leader is a steady tone) and turn for the narrowest peak |
+| 4 check | a SlopLoad cassette, rewound: each block read as the loader reads it with the screen off (nothing is loaded) and its check byte tried. Blocks read, bad and missing, and whether the tape's end was reached; `1` lists every block |
+| 5 jitter | the edge jitter of the module the speed is judged for: 48 for most, 56 or 64 for a picture with one or two loading sprites |
+
+- **The speed it names holds for tapes written and loaded on this
+  deck.** It is the fastest whose pulse sets all keep 15% of the quantum
+  after the loader's own timing (8 cycles with the screen off, the
+  jitter with a module): the PC's rule, for the one speed SlopLoad 64
+  has. A set not read counts as not safe, so play the tape from its
+  start.
+- **The test tape says nothing of the head's alignment.** A tape
+  written and read on one deck carries that head's tilt both ways, and
+  the deck's speed error too: both cancel out. It measures wow and
+  flutter. A tape meant for other people's decks should be written on a
+  deck first aligned to a commercially duplicated original (line 3
+  shows that tape's pulses), and a speed or two under the one named
+  here.
+- Its own timing is a few cycles coarse, which leans the margins to the
+  safe side.
+- **A check that passes** says every block reads with the screen off. A
+  module's blocks load with the screen on: there the speed counts.
+- Not with a SuperCPU switched on (it can't reach the cassette port).
+  On a PC, `tools/deckmodel.py -write test.tap` makes the same test
+  tape, and `-read dump.tap` says of a dump what DECK-CHECK would.
+
 ### PETSCII-LM: your PETSCII screen as a module
 
 Also on the disk, **PETSCII-LM** makes a PETSCII screen into a
@@ -1441,6 +1816,57 @@ under the cursor with the pen's colour and moves on, **F5** gives the
 pen the colour under the cursor, **F2**, **F4** and **F6** step the
 border, the background and the case on, and **F7** (or RUN/STOP) goes
 back to the menu. CLR does nothing: a new screen is line 1's.
+
+### PAGES-LM: instructions to read while it loads
+
+A module of pages: a game's instructions, a story, the credits, which
+the player reads while the program loads and turns with the stick in
+port 2 (right or fire: the next page, and from the last round to the
+first; left: the one before). PAGES-LM makes it from text files and
+PETSCII screens. It is on the C side:
+
+    LOAD"PAGES-LM",8
+    RUN
+
+Its menu is SlopLoad 64's: a line's number changes it, in any order.
+
+| line | | |
+|---|---|---|
+| 1 | module | **the module to build on** and its drive: a PETSCII screen's module, whose code PAGES-LM uses. `PETSCII.LM` on the same disk will do (return alone at its name takes it), or one PETSCII-LM made, with the screech if you chose it there; its own screen and message are left out. One from before this release can't show pages, and one with a font of its own is refused: PAGES-LM says so |
+| 2 | pages | **a file of pages**, added after those there are: its drive and name (`$` lists the drive's files). A `.pet` screen, as PETSCII-ED saves one, is a page; a text file is as many pages as it runs to (below). The menu shows how many pages there are and how many bytes they take of those that fit |
+| 3 | counter | **a block counter's place** on every page: its row (return alone: none) and its first digit's column. It starts as the module's own. Leave its three cells free on your pages |
+| 4 | seconds | **the seconds a page shows** before the next comes by itself; 0 leaves it to the stick |
+
+**S** shows the pages one after another as the module will (a key for
+the next, the back arrow to stop). **C** clears them, to start again.
+**Return** asks for the module's name, the first file's with `.lm` for
+its ending, and writes it to that file's drive. **@** is the disk, as
+in SlopLoad 64; **Q** quits. Then master with SlopLoad 64, the new
+`.lm` as line 3's module. It is the file `tools/petscii.py` makes on a
+PC from the same files, byte for byte.
+
+**A text file** is one an editor or a word processor on a C64 saves as
+a sequential file, in PETSCII:
+
+- a line is a row of the page; 40 columns are kept and the rest of a
+  longer line is dropped (nothing is wrapped: lay the lines out as you
+  want them);
+- a colour code colours what follows, as it does on the screen; the
+  text is light green until the first;
+- RVS ON and RVS OFF reverse it, and a line's end turns it off;
+- CLR (shift and CLR/HOME, typed in quote mode) starts a new page, and
+  so does a 26th line;
+- lower and upper case, on a black border and background.
+
+`PAGES.SEQ` on the C side is one to look at: the three pages of
+`PAGES.LM`. A screen from PETSCII-ED can be any page, the first too:
+the first page's character set, border and background are every
+page's, and a page in the other character set is refused.
+
+About 4,600 bytes of pages fit, packed: nine or so of text, fewer of
+pictures. When a file's next page won't fit, PAGES-LM says so and
+leaves the rest out. On a PC, `tools/petscii.py notes.txt -seq
+notes.seq` writes a plain text file's pages as such a C64 text file.
 
 ### PICTURE-LM: a picture with loading sprites, as a module
 
@@ -1798,13 +2224,15 @@ that choose what is tested.
 | `tests/prglmtest.py [--pc] [--c64 [--ntsc] [--c128]] [--guide]` | a module made without `tools/build.py`: every demo module's parts as an assembler writes them (as built, and with `mb = $8000`) through `tools/prglm.py`, the same file as the build's `.lm`; PRG-LM (BASIC) run in VICE on a disk with such programs: Hello-Load with and without its build a bank lower, a module of two parts, a part that stays, a module there already (replaced, and kept), a build that doesn't move, a moving part with no build a bank lower and a missing file refused, no row reaching column 40, each `.lm` the same as the PC tool's; LMGUIDE.md's listings: the least module assembled, made a `.lm`, mastered as a `.prg`, as the `.lm`, first and second of a chain, and loaded, and PRG-LM's listing the same as `c64/prglm.bas`. In the suite |
 | `tests/tmproute.py --tmp DISK.d64 [--module least\|hello]` | the same with a real C64 assembler, Turbo Macro Pro v1.2 (its disk named with `--tmp`: from style64.org, not SlopLoad's to hand on, so not in the suite): LMGUIDE.md's least module or Hello-Load respelt for it (`.byte`, `.word`, a name for every `@` label, brackets round products, lines of one screen row), read in by its editor as a text file, assembled to disk with `mb = $c000` and `$8000`, then PRG-LM run on the two programs: the programs the same as `tools/asm6502.py`'s, the `.lm` the same as `tools/prglm.py`'s |
 | `tests/notescheck.py [--ntsc] [--c128] [--chapters N,N]` | SlopLoad 64's B side: every chapter of the notes within 39 columns and in characters NOTES prints, the index in order, the B-side disk and the .d81 holding exactly what the tools make now (NOTES, PRG-LM, the demo module, `least.s`, `hello.s`, the chapters); then NOTES in VICE from the disk: its list over its pages as the index, four chapters read to their end a key a page (each line as in the file, headings white, listings light blue), the next chapter offered after one, the back arrow, Q, and a disk with no notes (the drive's words, a drive asked for). In the suite |
+| `tests/deckcheck.py [--static] [--write] [--read [--decks NAME,...]] [--watch] [--blocks] [--machine x128] [--ntsc] [--wobble]` | DECK-CHECK in VICE against `tools/deckmodel.py` (the same sums in Python): the test tape it writes, recorded, is the model's pulse for pulse; that tape read back through ten modelled decks (off speed, wow, flutter, a neighbour's shift, mixes, a tape played from its middle) gives the model's numbers exactly from the pulses as it timed them (within 10 cycles of the tape's), both screens are the model's character for character, and the speeds it names are `tools/realtape.py`'s rule on the true pulses or a set is within 3 cycles of the rule's limit; a tape watched (a tone with dropouts, a block's mixed pulses, nothing) shows `deckmodel.py`'s numbers and bars of the pulses it kept, all within 8 cycles of the tape's; a SlopLoad tape's blocks (the PC tool's, the same with one pulse spoilt, SlopLoad 64's) are `tools/taplib.py`'s decoder's, block for block; `--wobble`: with VICE's own tape wobble left on (it plays a tape +-0.5% off at 3 Hz unless told not to) |
 | `tests/picformats.py [--out DIR]` | a test picture in each format (the demo Koala's, or the hires test picture, each byte where its format puts it, junk in the rest), read back by `tools/picturelm.py` and made a module: its bitmap, screen, colours and background the picture's (no VICE) |
 | `tests/petsciifont.py` | PETSCII-Load in a font of its own on the PC (a few seconds): the modules `tools/petscii.py` makes for screens in a test font (each character different), every cell, the message, the space and the counter's digits showing the file's characters through the cut-down font, at $B800 or $B000 as it holds 128 or more; the C64's own set unchanged; a short `.64c` and broken `.petmate` fonts refused |
 | `tests/memdiff.py file.tap file.prg` | compare memory with the .prg when the loader exits |
 | `tests/channeltest.py ...` | load through a modelled deck (wow, flutter, peak shift) or through sound (`--audio wav\|mp3:192`, `--lowpass`, `--highpass`) |
-| `tests/suite.py [--jobs N] [--only NAME ...]` | all the load cases in parallel (PAL, NTSC, C128, decks, CD, MP3, a dull head below speed 0, the slowest speed on a slow deck and NTSC, a tape stopped or damaged while a game runs, the modules' own checks, the tool's options, the interrupt's cycle counts, SlopLoad 64's disk line and the C64 tools' way out, the loading sprites' pointers under a 63 KB program, the border's colour during a tape error, the tests' own clock): 303 cases |
+| `tests/suite.py [--jobs N] [--only NAME ...]` | all the load cases in parallel (PAL, NTSC, C128, decks, CD, MP3, a dull head below speed 0, the slowest speed on a slow deck and NTSC, a tape stopped or damaged while a game runs, the modules' own checks, the tool's options, the interrupt's cycle counts, SlopLoad 64's disk line and the C64 tools' way out, the loading sprites' pointers under a 63 KB program, the border's colour during a tape error, the tests' own clock): 422 cases |
 | `tests/sidcut.py [--quick]` | `tools/sidstrip.py -cut` on HVSC tunes: The Last Ninja song 5 (cut as its init leaves it, 3,808 bytes) and song 11 (the first cut fits), Golden Axe song 3, Mono song 1 (8 KB to 1.6 KB), Parsec song 3 (a copy loop up to the page past the end) and Hades Nebula song 2 (an address made by adding pages) cut, each `.slm` read back, played from the file and moved, against the whole tune (the same SID writes for 3,000 play calls); Fox Fights Back song 1 refused (it reads its own code as data); then Mono's cut song mastered beside Crossy-Load and loaded. In the suite |
 | `tests/options.py` | the PC tool's options without VICE (a few seconds): those a run would ignore refused with their reason (a picture with another show, PETSCII options without a screen, a module on a tape side, sound options for a `.tap`, a PRG tune's `-init`... with a `.sid` or a wrong value, one twice a frame beside a module...), and the usual ones still mastering (a PRG tune with the defaults and with every option) |
+| `tests/inlaycheck.py [--keep DIR] [--dpi N]` | `tools/inlay.py`, with no emulator (20 seconds): a tape side pair and a tape of one program made here, then inlays of them. The card's flap, spine, front and height to within a dot; its colour over the card and its bleed and no further; crop and fold marks; the inside the outside's mirror. Each side's list against what `slopload.py -tapeside` printed as it made the side (names, starts and loading times), and a single tape against `-info`. Every piece of text in SlopLoad's font against letters the test draws itself, dot for dot, turned on the spine and the flap. All 64,000 pixels of the cover against the Koala file decoded by the test. The PDF's pages the paper's size with each picture at its real size, and drawn by Ghostscript dot for dot the .png files (pdftoppm's the same, smoothed), where they are installed. The counter's estimate through its reading. Twenty-three refusals |
 | `tests/retrytest.py [--module none\|flappy\|crossy\|petscii] [--stage1] [--speed N] [--stripes STYLE] [--border N] [--expect N,E]` | a damaged block in the program (not the module's own: found by its load address), then a "rewind": the error flagged while the module runs, and the load finished. `--expect`: the border's colour as the error is flagged and a block after it cleared (N, or `any`), and while it is flagged (E: red, or pink where the border is red: `--stripes 2`, or PETSCII-Load's demo screen with `--border 2`); with a border of one colour or `block`, the flat core's `errshow` first, in the simulator, for every block number. `--stage1 --expect E`: the loader's own block damaged instead, in the tape's first second: stage 1 shows the error in colour E (pink where its border is red) and the load goes on |
 | `tests/flappytext.py [--rounds N] [--ntsc] [--machine x128]` | Flappy-Load's texts through a few games: the title's, GAME OVER, PRESS FIRE, SCORE, BEST and LOADING each where it belongs on the screen on show, and the dirt's row never recoloured by a crash into the ground (0.10.0 to 0.15.0 the module's texts sat in its own screen and were drawn over) |
 | `tests/playgaps.py [--clock pal\|ntsc\|ntscold] [--picture FILE] [--seconds N]` | the show module's play calls, each timed by the emulator's clock: none a frame late (NTSC once: a call aimed at the frame's last line), the tune's own spacing, and the music still playing at the end (a 262-line VIC once: the wait for line 262 never ended) |
@@ -1812,7 +2240,14 @@ that choose what is tested.
 | `tests/ladderload.py speedtest.tap [N] [mode]` | load every file of a speed test tape in turn (reset, `LOAD`) |
 | `tests/showcheck.py --show picture [--picture F.koa] [--shot F.png]` | the picture on screen as in the file, the music playing; `--sid tune.sid`: the tune's play calls keep its rate; `--shot`: a PNG of the frame VICE drew |
 | `tests/endcheck.py [--show picture\|picmusic\|music] [--hires art\|doodle] [--wait] [--fade] [--sid T] [--ntsc] [--c128]` | the show's ending: `-wait`'s PRESS SPACE OR FIRE against the character ROM's letters, doubled, drawn from line 251 and done before the row's lines; the program not starting by itself for three seconds, then on fire (port 2); `-fade` over 128 play calls, the volume only going down; a hires picture (Art Studio's or Doodle's layout) in hires mode as in the file |
-| `tests/waitcheck.py [--module NAME] [--wait [--end space\|game] \| --waitgame] [--countdown] [--hold N] [--ntsc] [--machine x128] [--poke] [--prg FILE]` | a module's ending and `-countdown`: at every look while it loads, the number after the bar against the progress the kit drew (blocks left, or the percent); without `-wait` the module ending within a few ticks of the load with no key (a game mid-round, a loading screen after its fade); with `-wait` it staying 600 ticks until SPACE (`--end space`; OZ GOLD's PRESS SPACE), or a game going on past its game over until SPACE (`--end game`); with `--waitgame` a game played past the load ending at its game over; the program's own check |
+| `tests/waitcheck.py [--module NAME] [--wait [--end space\|game] \| --waitgame] [--countdown \| --timeleft] [--hold N] [--ntsc] [--machine x128] [--poke] [--prg FILE]` | a module's ending and `-countdown`: at every look while it loads, the number after the bar against the progress the kit drew (blocks left, or the percent); without `-wait` the module ending within a few ticks of the load with no key (a game mid-round, a loading screen after its fade); with `-wait` it staying 600 ticks until SPACE (`--end space`; OZ GOLD's PRESS SPACE), or a game going on past its game over until SPACE (`--end game`); with `--waitgame` a game played past the load ending at its game over; the program's own check; `--timeleft`: the minutes and seconds in its place, header +26 as seconds |
+| `tests/tapread.py [--ntsc] [--machine x128] [--speed N] [--reu KB] [--stop]` | the TAP reader in VICE: a mastered tape (with an alignment section, for its pause) in the deck, read into an REU and written to a 1581 disk on drive 9: what it says it has, the file's header and size, its pulses against the tape's (each within one byte, a pause within 24 cycles), and the file as a tape (its KERNAL part and every block decode, the program's bytes right). `--stop`: RUN/STOP held part of the way. With no REU it says so and leaves |
+| `tests/aligncheck.py [--ntsc] [--machine x128] [--speed N] [--module NAME] [--secs N] [--shift S] [--beam] [--shot FILE.png]` | `-align`: the tool's tape (ALIGN's own load, the signal as the tightest pulse set, the pause, then the very tape written without it; 9 and 601 seconds refused), then loaded: at each picture ALIGN draws, its pulses as its interrupt timed them against the tape's four lengths, and from them `slopload.py`'s `align_model()` against the program's own places, bounds, columns, worst pulse and margin; the screen (the bars, the margin and its bar, the best and its mark, the pulses outside, the time counting down, the bottom line); once, the deck's button answered as let go (PRESS PLAY ON TAPE); it leaving by itself, and the tape's program loading and passing its check. `--shift S`: the signal's pulses moved as a dull head moves them, the margin falling to what that leaves; `--beam`: every change to the picture and the numbers with the beam outside its row |
+| `tests/levelcheck.py [--ntsc] [--machine x128] [--speed N] [--module NAME] [--at HEX] [--case load\|skip\|retry]` | `-levels`: the tool's refusals and its tape's tail read back as the files; then a small game (assembled by the test) that waits three seconds by the KERNAL's clock before each call, the tape having to stand still. `load`: four files in turn (one under the KERNAL), each whole in memory, the carry and x/y, `$01`, `$D011`, `$D015`, `$D020`, the motor off, interrupts and the KERNAL's clock going again, CIA 2's timers stopped. `skip`: a file passed over, then one behind on the tape: the error colour, the lines off, still looking. `retry`: a file twice on the tape, the first copy with a pulse wrong: the error, then the second copy loaded |
+| `tests/alsocheck.py [--ntsc] [--machine x128] [--module NAME]` | `-also`: the self-checking program with four more files (under BASIC's ROM, in free memory, under the I/O, under the KERNAL), loaded in VICE: its own check passes and every byte of each file is in the RAM at its address; with a module, the files in its memory load after it; then refusals (two files in the same memory, one in the loader's, one that isn't there) |
+| `tests/timeleft.py [--prg FILE]` | `-timeleft` against the tape itself: the PC tool's tapes with a game, a PETSCII screen with a counter, a tune and a chain are read back with `tools/taplib.py`'s decoder, and the seconds in each module's header (+26) must be the seconds, to the nearest one, that its part of the tape lasts in the tape's own pulses; at each block's start the count the kit works out from the progress there is within 5 seconds (and a tenth) of the time the tape really has left (it printed 1.6 at most); without the option +26 is blocks; a module with nothing that counts, a screen with no counter, a picture and no module are refused. Then SlopLoad 64's count as time, by its model (a game a block at a time and in one go, with SPACE, a chain): its seconds, summed before it writes with a round figure for a block's pilot and header, within 2 seconds (or 3%) of the tape's own; a chain's first module keeps its blocks |
+| `tests/pagescheck.py [--pc] [--ntsc] [--machine x128] [--pagetime N] [--shots DIR]` | PETSCII-Load's pages. On the PC: `modules/petscii/pages.txt` laid out as its rules say, every page packed and unpacked again, a C64 text file (colour codes, RVS, CLR, an over-long line, a 26th line) against pages worked out by hand, five refusals. In VICE, a module of four pages with a counter and a tune: every frame the screen and colour memory are the page shown (or the new one down to where its drawing has reached, the old below); every frame of the emulator's own picture has each row whole, the new page's or the old one's; each row is written with the beam out of its lines (it came no nearer than 27 lines); the stick turns the pages right, left and round both ends, once for a held stick; the music's tick comes every frame all through. `--pagetime N`: the pages follow by themselves |
+| `tests/pageslm.py [--machine x64sc\|x128] [--ntsc]` | PAGES-LM on the C64, its menu worked in one session: a PETSCII-Load from before pages, one with a font, one with pages already and a file that is no module refused; `PETSCII.LM` read (return alone at its name) and its counter's place taken; a C64 text file (three pages) and a screen added, an upper case screen refused, the menu's count of pages and bytes against the PC tool's; `s` showing each page; three modules written (a counter and seconds; the screen first, no counter; a long file cut off where the room ends), each the same as `tools/petscii.py`'s for the same files, byte for byte. First, with no VICE: the C side and the .d81 hold what the tools make |
 | `tests/restorecheck.py [--module NAME\|none] [--ntsc] [--machine x128]` | RESTORE locked out: one NMI in stage 1, cia2's interrupt pending (the NMI line held low) at the core's start, at every look while it loads and at the exit, and clear once the program runs |
 | `tests/movecheck.py MODULE [--second] [--partner FILE] [--ntsc] [--c128] [--shots DIR]` | a module moved a VIC bank down, first in a chain (or `--second`) whether or not it must be (`slopload.py`'s test hook `SLOPLOAD_MOVE=first\|second`), in VICE with a stick that wanders: any read or write of $C000-$CFFF or $E000-$FFF9 by its code fails, with where it was as built (a relocation missed); its frame runs every frame, the VIC in bank 2; the program loads. Every demo module passes, first and second |
 | `tests/stagecheck.py [--first FILE] [--then FILE] [--sid FILE] [--ntsc] [--c128] [--shots DIR] [--tap T]` | a chain whose second keeps its screen where the first's is (a PETSCII screen, then OZ GOLD by default): the report says the second's screen is staged; in VICE, while the first shows, its screen changes only by its own counter and messages (40 bytes at most), never by the second's loading there; the second's bytes wait at their staging place, and at the second's init they are in place, byte for byte; the program loads |
@@ -1829,6 +2264,8 @@ that choose what is tested.
 | `tests/squeezecheck.py [--frames N] [--crash N] [--ntsc] [--machine x128]` | Squeeze-Load as the emulator draws it, every frame, against its own tables (the girders' rows, line and gaps, the rocket's place and frame), pixel for pixel; its vertical blank work once a frame (none missed); the rocket never shown touching a girder while it plays, and every crash shown touching one (`--crash N`: every N frames the autopilot lets go of the stick until it hits) |
 | `tests/rubblecheck.py [--frames N] [--crash N] [--ntsc] [--machine x128] [--fast]` | Rubble-Load as the emulator draws it, every frame, against its own tables (the blocks' heights, styles and window colours, the charge's column and line, a blast, the plane's place and frame, the town's colours), pixel for pixel, a town going up row by row too; its vertical blank work once a frame (none missed); the plane never shown touching a block while it flies, and every crash shown touching one (`--crash N`: every N frames nobody bombs and the plane is moved down to the tallest block's row); `--fast`: a C128 at 2 MHz |
 | `tests/bouncecheck.py [--frames N] [--crash N] [--clear N] [--ntsc] [--machine x128] [--fast]` | Bounce-Load as the emulator draws it, every frame, against its own tables (the wall's bricks, plain, tough or cracked, the bat's and the ball's places), pixel for pixel; its vertical blank work once a frame (none missed); the ball's box never shown over the frame, a brick, or the bat (until it has gone past the bat's top); every turn the ball takes shown with it touching what turned it, and every brick knocked out or cracked shown touched the frame before (`--crash N`: every N frames nobody moves the bat until a ball is lost, games ending too; `--clear N`: the next brick hit ends the wall, the next built and checked); `--fast`: a C128 at 2 MHz (no picture: the tables, collisions and frames) |
+| `tests/chutecheck.py [--frames N] [--stick] [--seed N] [--ntsc] [--machine x128] [--fast]` | Chute-Load as the emulator draws it, every frame, against its own tables (what flies: the plane, the clouds and the gulls, each one's column and cells; the jumper's sprite; the pad, the windsock, the ground), and its play against a model of its rules in Python: every tick of the jumper's (his speed across towards the wind's and the stick's, his fall, the canopy's opening), each jump, each landing's score from where his feet came down, and a gull's hit against the picture (a touch shown is a tumble within three frames, and no tumble without one: the game reads the VIC's own collisions). `--stick`: no autopilot, joystick 2 held at random, so men are lost and games end |
+| `tests/mixcheck.py [--frames N] [--auto] [--sid FILE\|none] [--ntsc] [--machine x128] [--seed N]` | Mix-Load, every frame, joystick 2 held at random (or `--auto`: its own autopilot): its settings against a model of the stick in Python (choosing round the ends, turning, the repeat after 14 ticks then every 4, each control's range, fire); the desk on screen against its settings (each knob's cell and half, the slots, the values' texts, the pointer and the names' colours) and the emulator's picture against the screen memory; the SID's `$D415`-`$D418` after each tick against the settings, and untouched before the stick first moves; SlopLoad's player's flags against voice 3's switch; no voice through the filter in the fade. `--sid`: another tune (voice 3 can't go off), or none |
 | `tests/framecap.py [--ntsc] [--machine x128] [--auto 1\|2] [--walk] [--frames N]` | Crossy-Load as the emulator draws it, every frame: how far the play field moved, frames whose vertical blank work never ran (a frame missed: shown with the split's scroll), pauses; `--walk`: the joystick held right, then left, as she hops; `--plain --tap T` for an older tape |
 | `tests/crossyrules.py [--ntsc] [--deaths N] [--ticks N]` | Crossy-Load's world: nothing moves (lanes, the play field's screen and colours) from the tick after the hen dies to the game over; and every river made next to another goes the other way |
 | `tests/crosstear.py [--ntsc] [--machine x128] [--walk] [--auto 1\|2] [--frames N] [--save DIR]` | Crossy-Load's play field as the emulator draws it, row by row, against memory just before and just after the frame's changes: a row that is neither was written as the beam crossed it, and a lane whose two rows come from different moments is torn (a train's halves out of line) |
@@ -1847,8 +2284,8 @@ that choose what is tested.
 | `tests/tapwrite.py in.tap [--reu KB] [--machine x64sc\|x128] [--ntsc] [--kernal FILE] [--load prog.prg] [--expect TEXT] [--browse]` | the TAP writer in VICE: VICE's recording of what it wrote against the .tap, pulse by pulse, then loaded; the motor must be off until it writes (PLAY is down from the start); `--kernal`: another KERNAL, such as JiffyDOS; `--browse`: first `$` (two pages), `$:T*` and `@` with a command at the file question, the text's colour kept after "more" |
 | `tests/c64disk.py [--truedrive] [--many]` | SlopLoad 64's @ (the disk) in VICE: the directory listed, a file renamed and scratched through the command channel with the drive's answers checked, then RETURN alone: the menu again; `--many`: a directory long enough to stop for a key; `--truedrive`: an emulated 1541 |
 | `tests/c64exit.py [--machine x128] [--ntsc]` | SID-SLM, PICTURE-LM, PETSCII-LM and the TAP writer left for BASIC: its pointers as a fresh machine has them (the tools keep theirs in the same bytes: a LOAD after one went astray) |
-| `tests/c64tool.py [--prg FILE] [--name NAME] [--start HEX] [--speed N] [--module NAME\|FILE.lm] [--wait \| --waitgame] [--countdown] [--musicstart before\|first\|second] [--chain FILE.lm [--chainrefused TEXT]] [--music FILE.sid\|FILE.slm\|FILE.prg [--prgtune a=HH,init=HHHH,play=HHHH,calls=N,ntsc=1]] [--cleared] [--colours STYLE\|C,C,...] [--effect NAME [--fxn N]] [--cycle] [--showl] [--out tap\|tape] [--machine x64sc\|x128\|xscpu64] [--xmem reu\|sram] [--reusize KB] [--says TEXT] [--fast] [--dirfirst] [--tapdisk d64\|d81] [--scpurom cmd] [--tname TEXT] [--expect TEXT] [--tuneat HEX,N] [--then MODULE] [--prgdrive 8\|9] [--chaindrive 10] [--ntsc] [--kernal FILE] [--load]` | SlopLoad 64 in VICE, its menu worked through the keyboard (each "press any key" answered): its .tap (or the cassette it recorded) against `tools/c64model.py`'s, then loaded. A `.sid` or a PRG tune is made a `.slm` by SID-SLM first, on the same disk (`--prgtune`: a PRG tune's menu lines 3-6). `--fast`: a C128's 2 MHz forced on at the start; `--tapdisk`: the .tap to a 1541 or 1581 image (true drive emulation); `--scpurom cmd`: CMD's SuperCPU ROM; `--cleared`: the module and tune chosen, then cleared with 0 (the tape has neither); `--colours`: line 7 (a palette's name, or your own colours: one number, a plain border); `--effect`: line 8 (none, classic, sloppy, thin ... line, block; `--fxn` and, ora, eor and line's value), `--cycle` (only with a plain border, thin, eor or line) and `--showl` its questions (and line 8's list checked: each effect's words, and its colours on the row under them as line 7's make them); `--dirfirst`: `$` at line 1's name first, the drive's files listed with the program among them; `--tname`: the name on tape typed as keys (`{clr}{white}...`); `--expect`: a refusal it must stop with; `--tuneat c000,1`: where the tune must go and the header's +24; `--then`: a second tape in the same session with that module, against the model too; `--prgdrive 9`: the program read from drive 9, with the .tap; `--ntsc`; `--kernal FILE`: another KERNAL (x128: its C64 mode's), such as JiffyDOS: the cassette must come out the same. To the cassette, the motor must be off each time a block is coded (PLAY is down all along). After a tape (not with `--then`) a key is pressed and the menu must come back as it was before it |
-| `tests/c64suite.py [--jobs N] [--only NAME ...] [--list]` | SlopLoad 64's 129 cases in parallel: every kind of show, speeds below 0, modules (the games, OZ GOLD and PETSCII-Load, and PETSCII-Load in a font of its own, one beside a 63 KB program, loaded), tunes (a `.sid` made a `.slm` by SID-SLM, PRG tunes made `.slm` files by SID-SLM's menu (one beside a module, loaded, one twice a frame alone), `.slm` files from the PC and the disk, one moved, then a second tape in the session with another module, one song of a tune too big for SlopLoad 64 cut by `sidstrip.py -cut`), a module and a tune chosen then cleared, pictures as modules (PICTURE-LM's: Koala, the disk's own, one with a tune that must move, hires ones with their own wait), loading lines (palettes, your own colours, block, one colour, no effect on a palette, your own colours and rainbow, the effects from line 7's colours, on through a module, a picture and music), cassette and REU (512 KB, 1 MB, 16 MB: its size said), C128, SuperCPU, 1581, 63 KB, a SYS start, the program read from drive 9 (VICE's host folder, a 1541 image), a tune in SlopLoad's own player (a `.slm` made on the PC at $C000 beside a game, loaded, and for the show's NTSC pitch; a `.sid`, and a module that makes no effects, where the tune is), the tune alone's fade, a picture module's own ending (wait and fade), hires pictures (Art Studio's, loaded; Doodle's on NTSC), the border cycle (under an effect it shows under, one colour, a plain black border to the cassette), a picture module from `tools/picturelm.py` with two sprites and a tune (loaded), one drawn in (with a tune, and as a chain's first; loaded), each with a 63 KB program that covers the sprites' pointers (the tape then loaded by `tests/spritecheck.py --tap`), a PETSCII screen with Novaload's screech first in a chain, the tune with the second (loaded), chains that move the first module a VIC bank down (two games, loaded; a game and a picture, the music first; a game and a PETSCII screen, loaded) or the second (a game and OZ GOLD, loaded, and with the music first; a game and a PETSCII screen to the cassette, and from an REU), chains of two screens at $BC00, the second's staged (a PETSCII screen then OZ GOLD, loaded; OZ GOLD then a PETSCII screen to the cassette; two PETSCII screens, the music first, loaded; from an REU), a picture then OZ GOLD (the picture's file fills SlopLoad 64's memory, so OZ GOLD moves, loaded), and ten refusals (a module that keeps its border, with the lines on through it; the cassette on a SuperCPU; six tunes; a .tap with no room on its disk; a chain's modules sharing memory, even one a bank lower: two pictures). After every tape the menu must come back as it was |
+| `tests/c64tool.py [--prg FILE] [--name NAME] [--start HEX] [--speed N] [--module NAME\|FILE.lm] [--wait \| --waitgame] [--countdown \| --timeleft] [--musicstart before\|first\|second] [--chain FILE.lm [--chainrefused TEXT]] [--music FILE.sid\|FILE.slm\|FILE.prg [--prgtune a=HH,init=HHHH,play=HHHH,calls=N,ntsc=1]] [--cleared] [--colours STYLE\|C,C,...] [--effect NAME [--fxn N]] [--cycle] [--showl] [--out tap\|tape] [--machine x64sc\|x128\|xscpu64] [--xmem reu\|sram] [--reusize KB] [--says TEXT] [--fast] [--dirfirst] [--tapdisk d64\|d81] [--scpurom cmd] [--tname TEXT] [--expect TEXT] [--tuneat HEX,N] [--then MODULE] [--prgdrive 8\|9] [--chaindrive 10] [--ntsc] [--kernal FILE] [--load]` | SlopLoad 64 in VICE, its menu worked through the keyboard (each "press any key" answered): its .tap (or the cassette it recorded) against `tools/c64model.py`'s, then loaded. A `.sid` or a PRG tune is made a `.slm` by SID-SLM first, on the same disk (`--prgtune`: a PRG tune's menu lines 3-6). `--fast`: a C128's 2 MHz forced on at the start; `--tapdisk`: the .tap to a 1541 or 1581 image (true drive emulation); `--scpurom cmd`: CMD's SuperCPU ROM; `--cleared`: the module and tune chosen, then cleared with 0 (the tape has neither); `--colours`: line 7 (a palette's name, or your own colours: one number, a plain border); `--effect`: line 8 (none, classic, sloppy, thin ... line, block; `--fxn` and, ora, eor and line's value), `--cycle` (only with a plain border, thin, eor or line) and `--showl` its questions (and line 8's list checked: each effect's words, and its colours on the row under them as line 7's make them); `--dirfirst`: `$` at line 1's name first, the drive's files listed with the program among them; `--tname`: the name on tape typed as keys (`{clr}{white}...`); `--expect`: a refusal it must stop with; `--tuneat c000,1`: where the tune must go and the header's +24; `--then`: a second tape in the same session with that module, against the model too; `--prgdrive 9`: the program read from drive 9, with the .tap; `--ntsc`; `--kernal FILE`: another KERNAL (x128: its C64 mode's), such as JiffyDOS: the cassette must come out the same. To the cassette, the motor must be off each time a block is coded (PLAY is down all along). After a tape (not with `--then`) a key is pressed and the menu must come back as it was before it |
+| `tests/c64suite.py [--jobs N] [--only NAME ...] [--list]` | SlopLoad 64's 137 cases in parallel: every kind of show, speeds below 0, modules (the games, OZ GOLD and PETSCII-Load, and PETSCII-Load in a font of its own, one beside a 63 KB program, loaded), tunes (a `.sid` made a `.slm` by SID-SLM, PRG tunes made `.slm` files by SID-SLM's menu (one beside a module, loaded, one twice a frame alone), `.slm` files from the PC and the disk, one moved, then a second tape in the session with another module, one song of a tune too big for SlopLoad 64 cut by `sidstrip.py -cut`), a module and a tune chosen then cleared, pictures as modules (PICTURE-LM's: Koala, the disk's own, one with a tune that must move, hires ones with their own wait), loading lines (palettes, your own colours, block, one colour, no effect on a palette, your own colours and rainbow, the effects from line 7's colours, on through a module, a picture and music), cassette and REU (512 KB, 1 MB, 16 MB: its size said), C128, SuperCPU, 1581, 63 KB, a SYS start, the program read from drive 9 (VICE's host folder, a 1541 image), a tune in SlopLoad's own player (a `.slm` made on the PC at $C000 beside a game, loaded, and for the show's NTSC pitch; a `.sid`, and a module that makes no effects, where the tune is), the tune alone's fade, a picture module's own ending (wait and fade), hires pictures (Art Studio's, loaded; Doodle's on NTSC), the border cycle (under an effect it shows under, one colour, a plain black border to the cassette), a picture module from `tools/picturelm.py` with two sprites and a tune (loaded), one drawn in (with a tune, and as a chain's first; loaded), each with a 63 KB program that covers the sprites' pointers (the tape then loaded by `tests/spritecheck.py --tap`), a PETSCII screen with Novaload's screech first in a chain, the tune with the second (loaded), chains that move the first module a VIC bank down (two games, loaded; a game and a picture, the music first; a game and a PETSCII screen, loaded) or the second (a game and OZ GOLD, loaded, and with the music first; a game and a PETSCII screen to the cassette, and from an REU), chains of two screens at $BC00, the second's staged (a PETSCII screen then OZ GOLD, loaded; OZ GOLD then a PETSCII screen to the cassette; two PETSCII screens, the music first, loaded; from an REU), a picture then OZ GOLD (the picture's file fills SlopLoad 64's memory, so OZ GOLD moves, loaded), and ten refusals (a module that keeps its border, with the lines on through it; the cassette on a SuperCPU; six tunes; a .tap with no room on its disk; a chain's modules sharing memory, even one a bank lower: two pictures). After every tape the menu must come back as it was |
 | `tests/c64modes.py` | SlopLoad 64's core made in one loading-lines mode after another in the same session (rainbow, styles, block, one colour in three colours, and back): each as that mode alone makes it |
 | `tests/trialtest.py [tunes...] [-n CALLS] [--vice] [--src 50\|e0\|both] [--synth] [--lockstep] [--trial] [-v]` | SID-SLM's trial run (`c64/trial.asm`) in the simulator and in VICE against `tools/sidstrip.py`, tune by tune and instruction by instruction |
 | `tests/sidslm.py [--machine x128] [--ntsc] [--quick] [--prg]` | SID-SLM in VICE, its menu worked through the keyboard (`--prg`: the PRG tunes only, on a second disk in drive 9 as always): `$`, `$:E*` and `@` with a command at line 1's file question first (the text's colour kept after "more"); tunes made `.slm` files (a song chosen on line 2, a CIA-timed tune, a name replaced), each compared with the PC's check of the same 3,000 play calls field by field; PRG tunes (lines 3-6: the defaults; init's A, twice a frame, NTSC; init and play typed; Mono's, over 4 KB, cut), each against `sidstrip.py` with the same settings, and the menu's init line checked; seven refusals, each with the PC's reason (a PRG too short to be a tune one); then songs of tunes over 4 KB cut (Mono song 1 written, against `tests/cuttest.py`'s reference cut tried over 15,000 play calls; Golden Axe song 3 still over 4,096 bytes; Fox Fights Back song 1 plays differently cut; the Last Ninja, 35 KB, its pages read from the disk again: song 11 written, song 5 written as its init leaves it, its first cut over 4,096), with the C64 minutes each took |

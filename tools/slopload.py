@@ -20,8 +20,9 @@ Options (only the ones that differ from the defaults are needed):
                      e.g. "{clr}{white}MY GAME" ({name} or {n}, n a code)
   -module FILE|none  what runs while it loads: a module's .lm (the demos:
                      build/modules/flappy.lm, crossy.lm, squeeze.lm,
-                     rubble.lm, bounce.lm, template.lm, ozgold.lm,
-                     petscii.lm, hello.lm), a module's .prg
+                     rubble.lm, bounce.lm, chute.lm, mix.lm,
+                     template.lm, ozgold.lm, petscii.lm, hello.lm), a
+                     module's .prg
                      with its .parts.json beside it, a PETSCII screen
                      (.pet, .petmate or Marq's .c: shown while it loads),
                      a picture in one of picturelm.py's formats (Koala,
@@ -66,9 +67,20 @@ Options (only the ones that differ from the defaults are needed):
                      27, bit 5: the demo games do): once the program is
                      in, the player plays on to the end of the game, and
                      the program starts then (not with -wait)
+  -also FILE,...     more files loaded with the program, each a .prg at
+                     its own load address (a game's code and its data, a
+                     BASIC program and the machine code it calls). On
+                     the tape they are one program; in memory each is
+                     where its own LOAD would put it. It starts as the
+                     first file says: RUN, or -start
   -countdown         with a module whose status line counts (the demo
                      games): the blocks still to load ("024", down to
                      000) in place of the percent
+  -timeleft          with a module that counts (-countdown's, or a
+                     PETSCII screen with a counter): the time still to
+                     load in place of the blocks. A game's status line
+                     shows minutes and seconds ("2:31"), a screen's
+                     counter the seconds ("151"); 4:15 at most
   -sprite FILE       with a picture (-module or -then): one or two sprites over it (64 bytes
                      each, 63 will do; a .prg's load address skipped), the
                      second beside the first; -spritepos X,Y their top left
@@ -111,6 +123,13 @@ Options (only the ones that differ from the defaults are needed):
                      -screen N: a .petmate or .c file's screen N (default 0)
   -counter ROW,COL   with a PETSCII screen: a block counter there, three
                      digits counting down to 000 as it loads
+  -pages FILE,...    with a PETSCII screen: more pages after it, which the
+                     player turns with the stick on port 2 while it loads
+                     (a game's instructions): screens (.pet, .petmate,
+                     .c) or text files (.txt, .seq: tools/petscii.py says
+                     how they are laid out). -module may be a text file
+                     itself: its pages are the module's
+  -pagetime N        ... and each gives way to the next after N seconds
   -font FONT.64c     with a PETSCII screen: drawn in a font of its own (a
                      .64c, as Petmate imports one; a .petmate screen in an
                      imported font brings it with it)
@@ -145,7 +164,20 @@ Options (only the ones that differ from the defaults are needed):
                      thin, eor:N, black, 6 ...): 3 cycles a pulse
   -blocksize N       bytes per block (default 4096): after a tape error,
                      rewinding one block's worth is enough to retry
+  -levels FILE,...   files the program loads later, itself (a game's
+                     levels): each a .prg, after the program on the tape
+                     with a pilot of its own. With -levelsat ADDR: where
+                     the level loader goes (under 400 bytes of code,
+                     loaded with the program). The game: LDA #n (0 the
+                     first file), JSR ADDR; back with the file in memory,
+                     the carry clear, X/Y the address after its last byte
   -leader N          KERNAL leader pulses before the header (default 27136)
+  -align SECONDS     an alignment section first on the tape (10 to 600
+                     seconds): a small program at the slowest speed, then
+                     the tape's own tightest pulses for that long. The
+                     program shows them as the deck reads them, with a
+                     margin to turn the head's screw by, and loads the
+                     tape's program when the signal ends
   -precomp FILE      write the pulses against what a real deck was measured
                      to do to them (FILE from -analyse ... -out FILE)
   -hires             exact cycle counts in the .tap (finer than 8 cycles)
@@ -436,14 +468,14 @@ ALIASES = {'mixtape': 'tapeside', 'analyze': 'analyse', 'measure': 'core'}
 SOUND_OPTS = {'rate', 'bitrate', 'invert'}
 PRG_OPTS = ('init', 'inita', 'play', 'calls', 'clock')     # a PRG tune's (-sid tune.prg)
 TAPE_OPTS = {'speed', 'bootspeed', 'blocksize', 'leader', 'precomp', 'hires', 'core', 'stripes', 'showstripes',
-             'cycle'}
+             'cycle', 'align'}
 SIDE_ONLY = {'tape', 'side', 'margin', 'random'}
 MODE_OPTS = {
     'master': TAPE_OPTS | SOUND_OPTS | {'filename', 'module', 'start', 'status', 'autorun', 'nomotor',
                                         'music', 'sid', 'song', 'init', 'inita', 'play', 'calls', 'clock',
                                         'show', 'picture', 'scroll', 'scrollrow',
-                                        'scrollspeed', 'scrollcolours', 'counter', 'screen', 'font', 'screech',
-                                        'fade', 'wait', 'waitgame', 'countdown', 'drawin', 'sprite', 'spritepos', 'spritecolours',
+                                        'scrollspeed', 'scrollcolours', 'counter', 'screen', 'font', 'screech', 'pages', 'pagetime',
+                                        'fade', 'wait', 'waitgame', 'countdown', 'timeleft', 'also', 'levels', 'levelsat', 'drawin', 'sprite', 'spritepos', 'spritecolours',
                                         'spritespeed', 'spritemc', 'spriteexpand', 'then', 'musicstart'},
     'tapeside': TAPE_OPTS | SOUND_OPTS | SIDE_ONLY | {'tapeside'},
     'calibrate': SOUND_OPTS | {'calibrate', 'jitter'},
@@ -494,7 +526,7 @@ def parse_args(argv):
             if k == 'autorun':
                 opts['autorun'] = True
             elif k in ('nomotor', 'invert', 'random', 'showstripes', 'fade', 'wait', 'waitgame', 'countdown',
-                       'cycle', 'drawin', 'screech',
+                       'timeleft', 'cycle', 'drawin', 'screech',
                        'spriteexpand'):
                 opts[k] = True
             elif k in ('tapeside', 'mixtape'):
@@ -514,13 +546,14 @@ def parse_args(argv):
                        'rate', 'bitrate', 'show', 'picture', 'sid', 'song', 'stripes',
                        'tape', 'side', 'margin', 'scroll', 'scrollrow', 'scrollspeed', 'scrollcolours',
                        'counter', 'screen', 'font', 'sprite', 'spritepos', 'spritecolours', 'spritespeed',
-                       'spritemc', 'then', 'musicstart', 'init', 'inita', 'play', 'calls', 'clock'):
+                       'spritemc', 'then', 'musicstart', 'init', 'inita', 'play', 'calls', 'clock', 'pages',
+                       'pagetime', 'also', 'align', 'levels', 'levelsat'):
                 if i + 1 >= len(argv):
                     raise Fail(f"{a} needs a value")
                 v = argv[i + 1]
                 i += 1
                 if k in ('speed', 'bootspeed', 'start', 'status', 'blocksize', 'leader', 'jitter',
-                         'rate', 'bitrate', 'song'):
+                         'rate', 'bitrate', 'song', 'align', 'levelsat'):
                     v = number(a, v)
                 opts[k] = v
             elif k in ('h', 'help'):
@@ -537,9 +570,28 @@ def parse_args(argv):
 
 def ending_bits(o):
     """a module's header +28, the tool's options that end it: bit 1
-    -wait (SPACE), bit 5 -waitgame (a game's end), bit 3 -countdown"""
+    -wait (SPACE), bit 5 -waitgame (a game's end), bit 3 -countdown, and
+    with it bit 7 for -timeleft (header +26 is seconds, not blocks)"""
     return ((2 if o.get('wait') else 0) | (0x20 if o.get('waitgame') else 0)
-            | (8 if o.get('countdown') else 0))
+            | (8 if o.get('countdown') or o.get('timeleft') else 0) | (0x80 if o.get('timeleft') else 0))
+
+
+ENDING = 0xaa                   # ... those bits
+DRY = [False]                   # a tape built only to be measured (-timeleft): nothing said of it
+
+
+def is_screen(g):
+    """a PETSCII screen's module (PETSCII-Load: its screen a part of its
+    own below $C000)"""
+    return any(a < 0xc000 for a, _ in g.get('extra', []))
+
+
+def counts(g):
+    """does the module show a count from its header's +26? A status line
+    that counts (+27 bit 3), or a PETSCII screen with a counter (its
+    flags, +35 bit 0)"""
+    d = g['data']
+    return bool(len(d) > 35 and (d[27] & 8 or (is_screen(g) and d[35] & 1)))
 
 
 def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
@@ -562,10 +614,11 @@ def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
     if spec.lower().endswith(P.ENDINGS + ('.lm',)) and not os.path.exists(spec):
         raise Fail(f"no file {spec}")
     o = o or {}
-    pet = ('scroll', 'scrollrow', 'scrollspeed', 'scrollcolours', 'counter', 'screen', 'font', 'screech')
+    pet = ('scroll', 'scrollrow', 'scrollspeed', 'scrollcolours', 'counter', 'screen', 'font', 'screech', 'pages',
+           'pagetime')
     if any(o.get(k) is not None for k in pet) and not spec.lower().endswith(P.ENDINGS):
         raise Fail(f"-{next(k for k in pet if o.get(k) is not None)} goes with a PETSCII screen as -module"
-                   " (a .pet, .petmate or .c file)" + (" or -then" if chain else ""))
+                   " (a .pet, .petmate or .c file, or a text file of pages)" + (" or -then" if chain else ""))
     if parts is not None:
         path = spec
         (addr, data), extra = parts[0], parts[1:]
@@ -582,7 +635,8 @@ def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
         except (P.Bad, ValueError) as ex:
             raise Fail(str(ex))
         for n in notes:
-            print(f"  {n}")
+            if not DRY[0]:
+                print(f"  {n}")
         path = spec
         (addr, data), extra = parts[0], parts[1:]
     elif spec.lower().endswith('.lm'):
@@ -596,7 +650,7 @@ def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
         path = spec
         if not os.path.isfile(path):
             raise Fail(f"no file {spec}: -module takes a module's file (a .lm; the demos are"
-                       " build/modules/flappy.lm, crossy.lm, squeeze.lm, rubble.lm, bounce.lm, template.lm,"
+                       " build/modules/flappy.lm, crossy.lm, squeeze.lm, rubble.lm, bounce.lm, chute.lm, mix.lm, template.lm,"
                        " ozgold.lm, petscii.lm and hello.lm),"
                        " a PETSCII screen, or none")
         addr, data = load_prg(path)
@@ -812,6 +866,195 @@ def chain_shim(a, b, pstep, cs):
     return dict(addr=org, data=bytes(data), cframe=labs['cframe'], cstop=labs['cstop'], labs=labs)
 
 
+# ---- -levels: files the program loads later, with the level loader (src/level.asm)
+LEVEL_MAGIC, LEVEL_SEED = 0xa7, 0x5a
+LEVEL_NAME = 'the level loader'
+PILOT_LEVEL = 2.0               # seconds: the motor restarting for a file
+LEVEL_TRAIL = 0.1               # ... and pilot pulses after one: the motor's stop falls in them
+
+
+def level_classes(num, addr, data, h):
+    """file num of -levels as pulse classes (pulse set 4): its pilot and
+    sync, nine header bytes (LEVEL_MAGIC, the number, the address, the
+    length as low byte and pages to count, the key, 0, the check: all
+    nine xor to LEVEL_SEED), the data xor its key, the data's xor"""
+    key = T.best_key(data)
+    hdr = [LEVEL_MAGIC, num, addr & 255, addr >> 8, len(data) & 255, (len(data) + 255) >> 8, key, 0]
+    c = LEVEL_SEED
+    for b in hdr:
+        c ^= b
+    return ([0] * pilot_len(PILOT_LEVEL, h) + [3] + T.turbo_classes(bytes(hdr + [c])) + T.turbo_classes(data, key)
+            + T.turbo_classes(bytes([T.xor_all(data)])) + [0] * (-(-int(LEVEL_TRAIL * T.PAL_HZ) // (4 * h))))
+
+
+def level_decode(pulses, h):
+    """the files in pulses as src/level.asm reads them (the quantum
+    known): [(number, address, data, its check right)]"""
+    cl = [min(3, max(0, int((p / h - 3) // 2))) for p in pulses]
+    n = len(cl)
+
+    def byte(i):
+        return cl[i] << 6 | cl[i + 1] << 4 | cl[i + 2] << 2 | cl[i + 3], i + 4
+    out = []
+    i = 0
+    while i < n:
+        run = 0
+        while i < n and cl[i] == 0:
+            run += 1
+            i += 1
+        if i >= n:
+            break
+        i += 1
+        if cl[i - 1] != 3 or run < 80 or i + 36 > n:
+            continue
+        hdr, j = [], i
+        for _ in range(9):
+            b, j = byte(j)
+            hdr.append(b)
+        c = LEVEL_SEED
+        for b in hdr:
+            c ^= b
+        if c or hdr[0] != LEVEL_MAGIC:
+            continue
+        ln = (hdr[5] - (1 if hdr[4] else 0)) * 256 + hdr[4]
+        if j + 4 * (ln + 1) > n:
+            break
+        data = bytearray()
+        for _ in range(ln):
+            b, j = byte(j)
+            data.append(b ^ hdr[6])
+        chk, j = byte(j)
+        out.append((hdr[1], hdr[2] | hdr[3] << 8, bytes(data), chk == T.xor_all(data)))
+        i = j
+    return out
+
+
+# ---- -align: an alignment section first on the tape
+ALIGN_MIN, ALIGN_MAX = 10, 600  # the signal's seconds
+ALIGN_GAP = 4.0                 # nothing, after the signal: the program (src/align.asm) leaves in it,
+                                # two seconds in at the latest
+ALIGN_SPEED = -12               # its own load: the slowest there is
+# the signal: the four pulse lengths (0 the shortest), every run of three
+# once in each 64 (read as a ring), ordered so that any dozen in a row
+# hold about as many of each: the program keeps only the pulses in the
+# border, a run of a few at a time, and its four peaks should stand alike
+ALIGN_SEQ = [int(c) for c in '3323111002202301313303222121130001203123331011223201021321030200']
+assert len({tuple(ALIGN_SEQ[(i + j) % 64] for j in range(3)) for i in range(64)}) == 64
+
+
+def align_signal(h, m, seconds, table=None):
+    """the signal's pulses: pulse set (h, m), ALIGN_SEQ over and over for
+    the seconds asked or a little over"""
+    one = sum(T.pulse(c, h, m) for c in ALIGN_SEQ)
+    reps = max(1, -(-int(seconds * T.PAL_HZ) // one))
+    return R.apply_precomp(ALIGN_SEQ * reps, h, table, m, prev=ALIGN_SEQ[-1])
+
+
+def align_part(o, sets, table=None):
+    """-align N: what goes before the tape. SlopLoad ALIGN (build/
+    align.prg, src/align.asm) with the tape's tightest pulse set (of
+    sets, (h, m) pairs, the one with the shortest pulse, m x h: a head
+    out of line dulls the short pulses first; of equals the least h) and
+    the seconds,
+    mastered as a program of its own at the slowest speed with no
+    trailer; then the signal, then nothing for ALIGN_GAP seconds.
+    Returns the pulses and what to say of them"""
+    secs = o['align']
+    if not ALIGN_MIN <= secs <= ALIGN_MAX:
+        raise Fail(f"-align must be {ALIGN_MIN} to {ALIGN_MAX} (the signal's seconds)")
+    h, m = min(sets, key=lambda hm: (hm[0] * hm[1], hm[0]))
+    path = os.path.join(BUILD, 'align.prg')
+    if not os.path.exists(path):
+        raise Fail("build/align.prg isn't there: python3 tools/build.py makes it")
+    prg = bytearray(open(path, 'rb').read())
+    sy = sym('align')
+    for name, v, n in (('al_c0', m * h, 2), ('al_h', h, 1), ('al_secs', secs, 2)):
+        at = 2 + sy[name] - 0x0801
+        prg[at:at + n] = v.to_bytes(n, 'little')
+    po = dict(parse_args([])[0], speed=ALIGN_SPEED, filename='align', leader=o['leader'])
+    for k in ('stripes', 'cycle', 'precomp', 'hires'):
+        if o.get(k) is not None:
+            po[k] = o[k]
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, 'align.prg')
+        open(f, 'wb').write(prg)
+        r = master(f, None, po, quiet=True)
+    bare = r['pulses'][:len(r['pulses']) - r['trailer']]
+    sig = align_signal(h, m, secs, table)
+    return bare + sig + [int(ALIGN_GAP * T.PAL_HZ)], dict(
+        h=h, m=m, boot=sum(bare) / T.PAL_HZ, signal=sum(sig) / T.PAL_HZ, first=len(bare), pulses=len(sig))
+
+
+def align_says(a):
+    lens = ', '.join(str(T.pulse(k, a['h'], a['m'])) for k in range(4))
+    return (f"  -align: SlopLoad ALIGN loads first (\"ALIGN\", {a['boot']:.0f} s at speed {ALIGN_SPEED}), then"
+            f" {a['signal']:.0f} s of the tape's tightest pulses ({lens} cycles: h {a['h']}) for it to show"
+            " as the deck reads them; when they end it types LOAD, and the program's own load follows")
+
+
+def align_model(pulses, state, c0, h, ntsc=False):
+    """SlopLoad ALIGN's sums for one picture's pulses (src/align.asm's
+    wcount, in its whole numbers). state: None at first, then the last
+    picture's (the places as the deck played them). Returns the new state:
+    cen (the four places), hh, bnd, cb, cols (40: 10 a place), dmax, used,
+    marg"""
+    def stretch(v):
+        return v + (v >> 5) + (v >> 7) if ntsc else v
+    c0s, h2 = stretch(c0), stretch(2 * h)
+    nomc = [c0s + k * h2 for k in range(4)]
+    nomh = h2 >> 1
+
+    def bounds(cen, hh):
+        bnd = [cen[0] - hh] + [(cen[i] + cen[i + 1]) >> 1 for i in range(3)] + [cen[3] + hh]
+        q = (hh << 8) // 9
+        return bnd, [(q * j) >> 8 for j in range(1, 9)]
+
+    def cls(p, bnd):
+        for i, b in enumerate(bnd):
+            if p < b:
+                return i - 1 if i else None
+        return None
+    if state is None:
+        cen, hh = list(nomc), nomh
+        bnd, cb = bounds(cen, hh)
+    else:
+        cen, hh, bnd, cb = list(state['cen']), state['hh'], state['bnd'], state['cb']
+    s1 = s2 = used = 0
+    for p in pulses:
+        k = cls(p, bnd)
+        if k is not None:
+            used += 1
+            s1 += p
+            s2 += nomc[k]
+    if used * 2 >= len(pulses):
+        a, b = s1 >> 2, s2 >> 2
+        cen = [(c * a + (b >> 1)) // b for c in nomc]
+        hh = (nomh * a + (b >> 1)) // b
+    else:
+        cen, hh = list(nomc), nomh
+    bnd, cb = bounds(cen, hh)
+    cols = [0] * 40
+    used = dmax = 0
+    for p in pulses:
+        k = cls(p, bnd)
+        if k is None:
+            continue
+        used += 1
+        d = p - cen[k]
+        dmax = max(dmax, abs(d))
+        e = d + hh
+        e = 0 if e < 0 else e >> 1
+        j = 0
+        while j < 8 and e >= cb[j]:
+            j += 1
+        cols[k * 10 + j] += 1
+    marg = (hh - dmax) * 100 // hh if dmax < hh else 0
+    if used * 2 < len(pulses):
+        marg = 0
+    return dict(cen=cen, hh=hh, bnd=bnd, cb=cb, cols=cols, dmax=dmax, used=used, marg=marg)
+
+
 def number(opt, v):
     """an option's whole number: decimal, or hex as $c000 or 0xc000"""
     t = v.strip().lower()
@@ -832,6 +1075,23 @@ def master(prg, tap, o, quiet=False):
     with no report"""
     if tap is not None and os.path.splitext(tap)[1].lower() not in ('.tap', '.wav', '.mp3'):
         raise Fail(f"{tap}: the tape is written as a .tap, a .wav or an .mp3 (by its ending)")
+    if o.get('timeleft') and 'timesecs' not in o:
+        # -timeleft: the seconds a phase takes go into the module's header,
+        # which is on the tape before that phase. So the tape is built
+        # first to learn them, then again with them (and once more if
+        # that changed a second: a chain's first counts the second
+        # module's blocks, whose header is among them)
+        secs = None
+        DRY[0] = True
+        try:
+            for _ in range(4):
+                dry = master(prg, None, dict(o, timesecs=secs), quiet=True)
+                if dry['secs'] == secs:
+                    break
+                secs = dry['secs']
+        finally:
+            DRY[0] = False
+        o = dict(o, timesecs=secs)
     if o['bootspeed'] is None:
         o['bootspeed'] = o['speed']
     for k in ('speed', 'bootspeed'):
@@ -875,7 +1135,7 @@ def master(prg, tap, o, quiet=False):
     if 'module' in given and show in ('none', 'music') and str(o['module']).lower() != 'none':
         raise Fail(f"-module goes with -show module (the default): -show {show} shows {what[show]}")
     pet = [k for k in ('scroll', 'scrollrow', 'scrollspeed', 'scrollcolours', 'counter', 'screen', 'font',
-                       'screech') if o.get(k) is not None]
+                       'screech', 'pages', 'pagetime') if o.get(k) is not None]
     if pet and show != 'module':
         raise Fail(f"-{pet[0]} goes with a PETSCII screen as -module (-show module): -show {show}"
                    f" shows {what[show]}")
@@ -901,6 +1161,9 @@ def master(prg, tap, o, quiet=False):
     if o.get('countdown') and show != 'module':
         raise Fail(f"-countdown goes with a module's status line (-show module); -show {show} shows"
                    f" {what[show]}")
+    if o.get('timeleft') and (show != 'module' or pic_first):
+        raise Fail("-timeleft goes with a module that counts (a game's status line, a PETSCII screen's counter); "
+                   + ("a picture has no count" if show == 'module' else f"-show {show} shows {what[show]}"))
     pic = None
     if show == 'none':
         game = None
@@ -932,6 +1195,10 @@ def master(prg, tap, o, quiet=False):
                            f" bit {bit.bit_length() - 1} (MODULES.md)" +
                            ("; a PETSCII screen counts blocks with -counter ROW,COL (OZ GOLD's is"
                             " in its .lm)" if k == 'countdown' else ""))
+        if o.get('timeleft') and not counts(last):
+            raise Fail(f"{last.get('path', 'the module')}: it has nothing that counts for -timeleft: a status line"
+                       " that does (its header's byte 27, bit 3: the demo games), or a PETSCII screen with a"
+                       " counter (-counter ROW,COL)")
     if o.get('drawin'):                         # a picture drawn in: its maker's option (+27 bit 6)
         if show in ('picture', 'picmusic'):     # (the tool's own picture module: set once
             pass                                # it is placed, below)
@@ -1036,6 +1303,80 @@ def master(prg, tap, o, quiet=False):
     run = o['start'] is None
     if run and maddr != 0x0801:
         raise Fail(f"program loads at ${maddr:04X}, not $0801: give -start ADDR")
+    # -also: more files, each where its own load address puts it. The
+    # program is then several stretches of memory (segs), the first file's
+    # still the one that is RUN (maddr, mend: BASIC's end of program)
+    segs = [(maddr, bytes(mdata), os.path.basename(prg))]
+    for f in [x.strip() for x in str(o.get('also') or '').split(',') if x.strip()]:
+        if not os.path.isfile(f):
+            raise Fail(f"-also: no file {f}")
+        a, d = load_prg(f)
+        if a + len(d) > 0x10000:
+            raise Fail(f"-also: {os.path.basename(f)} runs past $ffff")
+        for lo, hi, what in LOADER_RANGES:
+            if overlap((a, a + len(d)), (lo, hi)):
+                raise Fail(f"-also: {os.path.basename(f)} (${a:04X}-${a + len(d) - 1:04X}) overlaps {what}"
+                           f" (${lo:04X}-${hi - 1:04X})")
+        for sa, sd, sn in segs:
+            if overlap((a, a + len(d)), (sa, sa + len(sd))):
+                raise Fail(f"-also: {os.path.basename(f)} (${a:04X}-${a + len(d) - 1:04X}) and {sn}"
+                           f" (${sa:04X}-${sa + len(sd) - 1:04X}) are in the same memory")
+        segs.append((a, bytes(d), os.path.basename(f)))
+    # -levels: the files the program loads later (after it on the tape),
+    # and the level loader, assembled where -levelsat says: one more
+    # stretch of the program
+    levels = []
+    if o.get('levels') is not None:
+        if o.get('levelsat') is None:
+            raise Fail("-levels needs -levelsat ADDR: where the level loader goes (its code, under 400 bytes,"
+                       " loads with the program; the program calls it for each file)")
+        if o.get('nomotor'):
+            raise Fail("-levels and -nomotor: the level loader stops the tape between files, which a CD or"
+                       " MP3 player doesn't do")
+        at = o['levelsat']
+        import build as B
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            org, lvd, lvlab = B.assemble(os.path.join(ROOT, 'src', 'level.asm'), 'level_placed', {
+                'lvbase': at & 0xffff, 'lvstripe': 0x8e if smode == 'rainbow' else 0x2c,
+                'lverr': 10 if smode != 'rainbow' and scol == 2 else 2})
+        lvr = (at, at + len(lvd))
+        if not 0 <= at or lvr[1] > 0x10000:
+            raise Fail(f"-levelsat ${at:04X}: the level loader ({len(lvd)} bytes) runs past $ffff")
+        for lo, hi, what in LOADER_RANGES + [(0xd000, 0xe000, "the i/o (the loader can't run under it)")]:
+            if overlap(lvr, (lo, hi)):
+                raise Fail(f"-levelsat: the level loader (${lvr[0]:04X}-${lvr[1] - 1:04X}) overlaps {what}"
+                           f" (${lo:04X}-${hi - 1:04X})")
+        for sa, sd, sn in segs:
+            if overlap(lvr, (sa, sa + len(sd))):
+                raise Fail(f"-levelsat: the level loader (${lvr[0]:04X}-${lvr[1] - 1:04X}) and {sn}"
+                           f" (${sa:04X}-${sa + len(sd) - 1:04X}) are in the same memory")
+        segs.append((at, bytes(lvd), LEVEL_NAME))
+        for f in [x.strip() for x in str(o['levels']).split(',') if x.strip()]:
+            if not os.path.isfile(f):
+                raise Fail(f"-levels: no file {f}")
+            a, d = load_prg(f)
+            fn = os.path.basename(f)
+            if not d:
+                raise Fail(f"-levels: {fn} is empty")
+            if a + len(d) > 0x10000:
+                raise Fail(f"-levels: {fn} runs past $ffff")
+            for lo, hi, what in ((0, 0x0200, 'the zero page and the stack'),
+                                 (0xd000, 0xe000, "the i/o (the level loader can't load under it)"),
+                                 (lvr[0], lvr[1], 'the level loader')):
+                if overlap((a, a + len(d)), (lo, hi)):
+                    raise Fail(f"-levels: {fn} (${a:04X}-${a + len(d) - 1:04X}) overlaps {what}"
+                               f" (${lo:04X}-${hi - 1:04X})")
+            levels.append((a, bytes(d), fn))
+        if not levels:
+            raise Fail("-levels: no files named")
+        if len(levels) > 256:
+            raise Fail(f"-levels: {len(levels)} files, 256 at the most")
+    elif o.get('levelsat') is not None:
+        raise Fail("-levelsat goes with -levels FILE,... (the files the level loader loads)")
+    segs.sort()
+    progs = [(a, a + len(d)) for a, d, _ in segs]
 
     # the name: -filename's (control codes in braces), else the file's
     # (its braces only characters)
@@ -1121,8 +1462,8 @@ def master(prg, tap, o, quiet=False):
         if mus and mus.get('relocs') is not None:
             low = mus['addr'] & 0xff
             cands += [p * 256 + low for p in range(0xff, 0x07, -1) if p * 256 + low != mus['addr']]
-        prog = (maddr, mend)
-        under = lambda rs: sum(max(0, min(hi, prog[1]) - max(lo, prog[0])) for lo, hi in rs)
+        prog = progs
+        under = lambda rs: sum(max(0, min(hi, p1) - max(lo, p0)) for lo, hi in rs for p0, p1 in progs)
 
         def plan_at(to):
             mc = []
@@ -1251,12 +1592,12 @@ def master(prg, tap, o, quiet=False):
                                            mus['per_ntsc'], mus['flags'])
     if chainb:
         if len(game['data']) > 28 and game['data'][27] & 0x2c:     # the first: no -wait, -waitgame
-            game['data'][28] &= ~0x2a & 255                         # or -countdown (the second ends
+            game['data'][28] &= ~ENDING & 255                       # or -countdown (the second ends
                                                                     # the load)
         if song is not None and not late and chainb['data'][27] & 0x10:   # the second: the tune
             chainb['data'][28] |= 0x10                                      # plays on
         if len(chainb['data']) > 28 and chainb['data'][27] & 0x2c:
-            chainb['data'][28] = (chainb['data'][28] & ~0x2a & 255 | ending_bits(o))
+            chainb['data'][28] = (chainb['data'][28] & ~ENDING & 255 | ending_bits(o))
     if game:
         if show in ('picture', 'picmusic', 'music'):
             game['data'][15] = 0xff if pic is None else pic['bg']   # header: the picture
@@ -1267,7 +1608,7 @@ def master(prg, tap, o, quiet=False):
                 game['data'][12] = jit                              # the jitter, with the sprites'
                 game['data'][29:76] = spr['header']
         elif not chainb and len(game['data']) > 28 and game['data'][27] & 0x2c:   # a module that keeps -wait,
-            game['data'][28] = (game['data'][28] & ~0x2a & 255        # -waitgame or -countdown:
+            game['data'][28] = (game['data'][28] & ~ENDING & 255      # -waitgame or -countdown:
                                 | ending_bits(o))                     # those bits
         if early:                                       # the music first: the tune playing already
             game['data'][28] |= 0x10
@@ -1283,7 +1624,7 @@ def master(prg, tap, o, quiet=False):
             claims += mus['claims']
         if pic:
             claims += [(a, a + len(d)) for a, d, io in pic['parts'] if not io]
-    live, later = [(maddr, mend)], []
+    live, later = list(progs), []
     for c in claims:
         nl = []
         for rng in live:
@@ -1301,7 +1642,8 @@ def master(prg, tap, o, quiet=False):
             a = lo
             while a < hi:
                 b = min(hi, a + o['blocksize'])
-                out.append((a, mdata[a - maddr:b - maddr]))
+                sa, sd = next((sa, sd) for sa, sd, _ in segs if sa <= a and b <= sa + len(sd))
+                out.append((a, sd[a - sa:b - sa]))
                 a = b
         return out
 
@@ -1317,6 +1659,8 @@ def master(prg, tap, o, quiet=False):
         # into the module's memory after it); a chain's first: the
         # second's
         (chainb or game)['data'][26] = min(255, -(-(total_live + 2) // 254))
+        if o.get('timesecs') and counts(chainb or game):    # (-timeleft: the seconds they take)
+            (chainb or game)['data'][26] = min(255, o['timesecs'].get(live_phase, 0))
     if chainb:
         if not live_blocks:
             raise Fail(f"-then: all of the program loads into {os.path.basename(chainb['path'])}'s memory, after"
@@ -1326,6 +1670,8 @@ def master(prg, tap, o, quiet=False):
                   for a, d in chainb.get('extra', [])] + [(chainb['addr'], bytes(chainb['data']))]
         nchain = sum(len(d) for _, d in bparts)
         game['data'][26] = min(255, -(-(nchain + 2) // 254))
+        if o.get('timesecs') and counts(game):
+            game['data'][26] = min(255, o['timesecs'].get('second module, first running', 0))
         # the first's progress: full ($ff, a counter's 000) two pages before
         # the second is in (the progress moves on at whole pages only)
         neff = max(256, nchain - 512)
@@ -1581,6 +1927,22 @@ def master(prg, tap, o, quiet=False):
     if seq[0] > 256:                    # (a block's number is a byte: the core finds its place by it)
         raise Fail(f"{seq[0]} blocks on the tape, 256 at most: a larger -blocksize")
     pulses += [T.pulse(0, h_boot)] * TRAILER_PULSES   # trailer
+    nmain = len(pulses)                 # (the main load: the files after it are the level loader's)
+    lvsay = []
+    for i, (la, ld, ln) in enumerate(levels):
+        i0 = len(pulses)
+        pulses += enc(level_classes(i, la, ld, h_boot), h_boot)
+        spans.append((i0, len(pulses), h_boot, f'file {i} ({ln})', 8))
+        lvsay.append((i, la, ld, ln, sum(pulses[i0:])))
+    aligned = None
+    if o.get('align') is not None and tap is not None and not DRY[0]:
+        # -align: SlopLoad ALIGN and its signal first (a tape side's part,
+        # tap None, gets none: its side does)
+        pre, aligned = align_part(o, {(r[5], r[8]) for r in report} | {(h_boot, 4)}, table)
+        pulses[:0] = pre
+        rom_end += len(pre)
+        nmain += len(pre)
+        spans = [(a + len(pre), b + len(pre), sh, ph, jb) for a, b, sh, ph, jb in spans]
     ext = os.path.splitext(tap)[1].lower() if tap else ''
     if tap is None:
         back = pulses
@@ -1597,7 +1959,12 @@ def master(prg, tap, o, quiet=False):
         back = T.tap_read(tap)
 
     # ---- check: decode it again with the model of the decoder
-    got = T.decode_turbo([max(8, round(v)) for v in back], rom_end, pages)
+    got = T.decode_turbo([max(8, round(v)) for v in back[:nmain]], rom_end, pages)
+    if levels:                          # ... and the level loader's files, as it reads them
+        lg = level_decode(back[nmain:], h_boot)
+        if [(n_, a_, d_, True) for n_, (a_, d_, _) in enumerate(levels)] != lg:
+            raise Fail(f"self-check failed: the level loader's files: {len(lg)} decoded of {len(levels)},"
+                       f" {sum(1 for x in lg if x[3])} with a right check")
     want = [('core', 0x0400, bytes(core))] + [(None, r[1], None) for r in report]
     if len(got) != len(want) or not all(g['ok'] for g in got):
         raise Fail(f"self-check failed: decoded {len(got)} blocks, wanted {len(want)}")
@@ -1607,12 +1974,15 @@ def master(prg, tap, o, quiet=False):
     for g in got[1:]:
         for i, b in enumerate(g['data']):
             mem[g['addr'] + i] = b
-    for i, b in enumerate(mdata):
-        if mem.get(maddr + i) != b:
-            raise Fail(f"self-check failed: program byte ${maddr + i:04X} differs")
+    for sa, sd, _ in segs:
+        for i, b in enumerate(sd):
+            if mem.get(sa + i) != b:
+                raise Fail(f"self-check failed: program byte ${sa + i:04X} differs")
     if quiet:
         return dict(pulses=pulses, spans=spans, name=name_shown(name), addr=maddr, end=mend,
-                    seconds=sum(pulses) / T.PAL_HZ, trailer=TRAILER_PULSES)
+                    seconds=sum(pulses) / T.PAL_HZ, trailer=TRAILER_PULSES,
+                    sets={(r[5], r[8]) for r in report} | {(h_boot, 4)},
+                    secs={k: round(v / T.PAL_HZ) for k, v in times.items()})
 
     # ---- report
     sec = lambda c: c / T.PAL_HZ
@@ -1623,12 +1993,21 @@ def master(prg, tap, o, quiet=False):
     cut = len(petscii_codes(name)) > 16
     print(f"{os.path.basename(tap)}: \"{name_shown(name)}\"{' (the name cut to 16)' if cut else ''}  program ${maddr:04X}-${mend - 1:04X}"
           f" ({len(mdata)} bytes, {blocks(len(mdata) + 2)} blocks of the {MAX_BLOCKS} that fit), {how}")
+    nall = sum(len(d) for _, d, _ in segs)          # (every file's bytes: the first's, and -also's)
+    for sa, sd, sn in segs:
+        if sn == LEVEL_NAME:
+            print(f"  with it: the level loader ${sa:04X}-${sa + len(sd) - 1:04X} ({len(sd)} bytes). LDA #n, JSR"
+                  f" ${sa:04X} loads file n of -levels (0 the first) and comes back with the carry clear, X/Y"
+                  " the address after its last byte")
+        elif sa != maddr:
+            print(f"  with it (-also): {sn} ${sa:04X}-${sa + len(sd) - 1:04X} ({len(sd)} bytes,"
+                  f" {blocks(len(sd) + 2)} blocks)")
     what = {'module': 'the second module runs' if chainb else 'the module runs', 'picture': 'the picture shows',
             'picmusic': 'the picture and music play', 'music': 'the music plays'}.get(show)
     if game:
         nb_live = blocks(nlive + 2) if nlive else 0     # (as header +26: the load address with them)
         print(f"  {nb_live} blocks load while {what}"
-              + (f", {blocks(len(mdata) + 2) - nb_live} after (they fall in its memory)" if nlater else ""))
+              + (f", {blocks(nall + 2) - nb_live} after (they fall in its memory)" if nlater else ""))
         if early:
             print(f"  the music first: SlopLoad's player (the show module) ${early['addr']:04X}-"
                   f"${early['claim'] - 1:04X} starts the tune as soon as it's in, the screen off, while"
@@ -1672,7 +2051,14 @@ def master(prg, tap, o, quiet=False):
                 if song is not None and not late and not chainb['data'][27] & 0x10:
                     print(f"  note: {os.path.basename(chainb['path'])} doesn't keep a chain's music (its header's"
                           " byte 27, bit 4): it starts the tune again")
-            if o.get('countdown'):
+            if o.get('timeleft'):
+                n = (chainb or game)['data'][26]
+                print(f"  it counts the time still to load, from {n // 60}:{n % 60:02d} (-timeleft: "
+                      + ("the seconds on its counter" if is_screen(chainb or game) else
+                         "minutes and seconds on its status line") + ")"
+                      + ("; the load is longer than the 4:15 it can show: it starts there and runs slow"
+                         if o['timesecs'].get(live_phase, 0) > 255 else ""))
+            elif o.get('countdown'):
                 print("  its status line counts the blocks still to load (-countdown)")
             if o.get('wait') and not pic_then:
                 print("  once the program is in, SPACE alone starts it (-wait): a game plays on, a loading"
@@ -1766,12 +2152,24 @@ def master(prg, tap, o, quiet=False):
         print(f"  {s:4d}  ${a:04X}-${a + n - 1:04X} {n:6d}  ${key:02X}  ${fl:02X}  {h:4d}  {code:9s} {sec(dt):7.2f}"
               f" {n / sec(dt):8.0f}  {cpu}  {ph}")
     tot = 0
+    if aligned:
+        print(f"  {'alignment: its program':28s} {aligned['boot']:7.1f} s")
+        print(f"  {'alignment: the signal':28s} {aligned['signal']:7.1f} s   (then {ALIGN_GAP:.0f} s of nothing)")
+        tot += (aligned['boot'] + aligned['signal'] + ALIGN_GAP) * T.PAL_HZ
     for k, v in times.items():
         print(f"  {k:28s} {sec(v):7.1f} s")
         tot += v
     print(f"  {'total':28s} {sec(tot):7.1f} s   (self-check: all {len(got)} turbo blocks decode)")
+    if lvsay:
+        print(f"  then, for the level loader (each with {PILOT_LEVEL:.0f} s of pilot; h {h_boot}, 2 bits a pulse):")
+        for i, la, ld, ln, cyc in lvsay:
+            print(f"    file {i:<3d} {ln}  ${la:04X}-${la + len(ld) - 1:04X} ({len(ld)} bytes) {sec(cyc):7.1f} s")
+        print(f"  {'with them':28s} {sec(tot + sum(x[4] for x in lvsay)):7.1f} s   (self-check: every file decodes"
+              " as the level loader reads it)")
     if ext in ('.wav', '.mp3'):
         sound_check(tap, pulses, back, spans, o)
+    if aligned:
+        print(align_says(aligned))
     if later_blocks and o['autorun'] and nomotor_auto:
         print("  -nomotor: part of the program loads after the module, so the module ends as soon"
               " as the rest has loaded")
@@ -2081,7 +2479,8 @@ def place_show(mlen, music, pic, prog, sprites=0):
     def clear(r):
         return not any(overlap(r, b) for b in banned)
     def under(rs):
-        return sum(max(0, min(hi, prog[1]) - max(lo, prog[0])) for lo, hi in rs)
+        ps = prog if isinstance(prog, list) else [prog]        # (the program's stretches of memory)
+        return sum(max(0, min(hi, p1) - max(lo, p0)) for lo, hi in rs for p0, p1 in ps)
     best = None
     for bank in ((3, 2, 1, 0) if pic else (3,)):
         b = bank * 0x4000
@@ -2444,10 +2843,18 @@ def tapeside(out, inputs, o):
         r['bare'] = r['pulses'][:len(r['pulses']) - r['trailer']]
         r['bare_s'] = sum(r['bare']) / T.PAL_HZ
     # onto sides: each program on the first side with room for it
+    room = limit
+    if o.get('align') is not None and limit is not None:    # (each side's alignment section takes its time)
+        a0 = align_part(o, set().union(*(r['sets'] for r in parts)))[1]
+        room = limit - (a0['boot'] + a0['signal'] + ALIGN_GAP)
+        for r in parts:
+            if r['seconds'] > room:
+                raise Fail(f"{r['path']}: {r['seconds']:.0f} s, longer than a side after its alignment section"
+                           f" ({room:.0f} s)")
     sides = []
     for r in parts:
         for sd in sides:
-            if limit is None or sum(x['seconds'] for x in sd) + r['seconds'] <= limit:
+            if room is None or sum(x['seconds'] for x in sd) + r['seconds'] <= room:
                 sd.append(r)
                 break
         else:
@@ -2464,6 +2871,17 @@ def tapeside(out, inputs, o):
             base = len(pulses)
             pulses += r['pulses'] if k == len(sd) - 1 else r['bare']
             spans += [(a + base, b + base, h, f"{r['name']}: {ph}", jb) for a, b, h, ph, jb in r['spans']]
+        aligned = None
+        if o.get('align') is not None:      # the side's own alignment section, first on it
+            table = None
+            if o.get('precomp'):
+                try:
+                    table = json.load(open(o['precomp']))['precomp']
+                except (ValueError, KeyError, TypeError):
+                    raise Fail(f"{o['precomp']}: not a deck's file")
+            pre, aligned = align_part(o, set().union(*(r['sets'] for r in sd)), table)
+            pulses[:0] = pre
+            spans = [(a + len(pre), b + len(pre), h, ph, jb) for a, b, h, ph, jb in spans]
         if ext == '.tap':
             T.tap_write(path, pulses, hires=o.get('hires', False))
             if len(T.tap_read(path)) != len(pulses):
@@ -2479,6 +2897,9 @@ def tapeside(out, inputs, o):
         left = f", {limit - tot:.0f} s of the side's {limit:.0f} left" if limit is not None else ""
         print(f"{os.path.basename(path)}: {where}{len(sd)} programs, {int(tot // 60)}:{tot % 60:04.1f}{left}")
         t = 0
+        if aligned:
+            t = aligned['boot'] + aligned['signal'] + ALIGN_GAP
+            print(f"    0:00.0  \"ALIGN\"  the alignment section, {t:.1f} s")
         for k, r in enumerate(sd):
             n = r['end'] - r['addr']
             print(f"  {int(t // 60):3d}:{t % 60:04.1f}  \"{r['name']}\"  ${r['addr']:04X}-${r['end'] - 1:04X}"
@@ -2486,6 +2907,8 @@ def tapeside(out, inputs, o):
             t += r['seconds'] if k == len(sd) - 1 else r['bare_s']
         if ext != '.tap':
             sound_check(path, pulses, back, spans, o)
+    if o.get('align') is not None:
+        print(align_says(aligned))
     print(f"  speed {o['speed']}; every program checked by decoding its tape again")
     return sides
 

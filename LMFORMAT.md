@@ -129,10 +129,13 @@ Byte +27, the module's:
 
 Byte +28, the tool's: bit 1 `-wait`, bit 3 `-countdown`, bit 4 the tune
 is playing already (a chain's second, or the music first), bit 5
-`-waitgame`, bit 6 (the show module) the picture loads after it starts;
-the show module's own: bit 0 the fade, bit 2 a hires picture. The tools
-refuse `-wait`, `-waitgame` and `-countdown` for a module whose +27
-doesn't keep them.
+`-waitgame`, bit 6 (the show module) the picture loads after it starts,
+bit 7 `-timeleft` (with bit 3 where the status line counts: byte +26
+is then the seconds that part of the load takes, 255 at most, not its
+blocks); the show module's own: bit 0 the fade, bit 2 a hires picture.
+The tools refuse `-wait`, `-waitgame` and `-countdown` for a module
+whose +27 doesn't keep them, and `-timeleft` for one with nothing that
+counts.
 
 The show module (SlopLoad's own, for pictures: `modules/show/show.asm`)
 runs its header on: +29 to +75 its sprites, +76 the place of a Koala

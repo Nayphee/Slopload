@@ -1315,7 +1315,7 @@ spelling; none of them was tried.
 ```
 100 rem prg-lm: a loader module (.lm) from the programs an assembler wrote
 110 dim g%(999),pa(3),pn(3),pd(3),qd(3),f$(3),l$(3),ha(31),hb(31)
-120 z$=chr$(0):h$="0123456789abcdef"
+120 z$=chr$(0):h$="0123456789abcdef":poke 53280,0:poke 53281,0
 130 print"{clr}{cyn}             *** {wht}prg-lm{cyn} ***"
 140 print"{gry1}  a program (.prg) to a loader module{grn}":print
 150 rem what to read: the main part, then up to three more
@@ -1428,7 +1428,7 @@ like. What it does, by line:
 
 | lines | what |
 |---|---|
-| 100-140 | its tables and its title |
+| 100-140 | its tables, a black border and background, and its title |
 | 150-290 | the questions: the main part, its build a bank lower, up to three more parts, the module's drive and name |
 | 300-570 | each part read once: opened, and the drive asked whether it is there (reading a file that isn't can leave the C64 waiting for ever); its two address bytes, then every byte counted and, with a build a bank lower, compared (the first 32 of the main part kept: the header) |
 | 580-660 | the header's claim (+10) checked: it must move with the module |

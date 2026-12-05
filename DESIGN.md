@@ -1227,13 +1227,197 @@ have to break the documents into SEQ files."
   line's colour into a reversed letter). It asks the drive whether a
   file opened before reading it, as PRG-LM learnt to. RETURN alone
   reads the next chapter, so the whole of it reads with one key.
-- **The menu's look** is the other tools': the title with the version,
-  the grey line, numbered choices, `WHICH [n]?`, no row to column 40.
+- **The menu's look** is the other tools': a black border and
+  background (the user, after 0.19.1: "can we make the programs on the
+  Bside have black background and border like the other programs?";
+  PRG-LM the same), the title with the version, the grey line, numbered
+  choices, `WHICH [n]?`, no row to column 40.
   The list is in the upper case set as their menus are; a chapter is in
   the lower and upper case set, since it is prose.
 - `tests/notescheck.py` reads four chapters through in VICE and holds
   every line on the screen to the file, on PAL, NTSC and a C128, and
   holds the disks to what the tools make.
+
+### Chute-Load: what flies is characters, a hit is the VIC's
+
+Asked for as "a simple parachute lander game loader module where the
+player has to jump out of a plane and exactly on the target, catering to
+changing wind and wind speeds while dodging birds".
+
+- **One sprite, so the tape keeps its margin.** A jumper, a plane and
+  five gulls as sprites would put two on a raster line whenever he
+  passed a gull's lane: 64 cycles of jitter, the most the tools allow,
+  and 16 cycles of a real deck's margin gone at speed 0. With the jumper
+  alone a sprite it is 56, as Squeeze-Load and Rubble-Load.
+- **What flies moves with nothing redrawn.** The plane, the gulls and
+  the clouds only ever move along a row, so each is characters: 12
+  multicolour pixels by 8 lines in four cells, and each 2-pixel step
+  (four to a cell) of each heading and frame is a set of glyphs of its
+  own. That is 9 pictures of 16 cells; `mkdata.py` keeps glyphs that
+  come out alike once (a blank cell is the space), 128 in all, which is
+  why the module has all 256 characters where the other games have 128.
+  The tick works out each one's column and its place in a table of
+  codes; the vertical blank writes four codes where it moved. Redrawing
+  glyphs each frame, as Squeeze-Load does for its girders, would have
+  cost a few hundred cycles a lane in NTSC's short blank; this costs
+  about a hundred, and rows are written from the top down, ahead of the
+  beam (the work is over by line 281 on PAL: the beam reaches the
+  plane's row at 67).
+- **A hit is a touch on screen.** Boxes round a gull and a canopy hit
+  where nothing touches, which the user ruled out for an enemy's hits in
+  another game ("hit by bullets that would otherwise whizz past me"). So
+  the game reads the VIC's sprite-to-background collision register,
+  `$D01F`, once each vertical blank (reading clears it; no interrupt is
+  enabled). The VIC counts the multicolour pairs 10 and 11 as foreground
+  and 00 and 01 as background, so a gull is drawn in 10 and 11 only and
+  a cloud in 01 only: he flies through clouds and into gulls. Nothing
+  else he can overlap is foreground: falling free only his body shows,
+  below the plane's row, and the canopy opens 12 lines under it; his
+  feet stop on the line above the ground; the windsock is outside the
+  pixels he keeps to. The touch is seen a frame after it shows and the
+  tumble a frame after that, so the player sees it before it counts.
+- **Landing to the pixel.** His feet's middle is 11.5 pixels from the
+  sprite's left edge and the pad's 3.5 into its middle cell, so the
+  distance between them is a whole number: 1 or less is the 4-pixel
+  mark, 11 or less the middle three cells, 19 or less all five. A score
+  is the cell the eye sees his feet on.
+- **The wind.** Seven settings (three each way and calm). Each step is
+  2/16 of a pixel a tick and the stick 4/16, so the stick holds two
+  steps of wind and loses to the third: at full wind the jump has to be
+  made upwind, and sinking (the stick down, 20/16 of a line a tick
+  against 8/16) trades time in the wind for less of a look at the gulls.
+  The stick up brakes to 4/16: a way to wait above a gull's lane, at the
+  price of more drift.
+  It changes by a step at a time, more often on later levels.
+- **The test's model.** `tests/chutecheck.py` has the rules again in
+  Python and checks every tick of the jumper's against them, with the
+  stick and the wind as the module had them. A gull's hit can't be
+  modelled from the tables, so it is checked against the picture: a
+  frame that shows his sprite's pixels on a gull's is a tumble within
+  three frames, and a tumble has such a frame in the three before it.
+
+### Pages: instructions to read while it loads
+
+The user had not thought of a "noter-loader" and wanted one, with a tool
+to make it.
+
+- **In PETSCII-Load, not a module of its own.** A page of instructions
+  wants the C64's own lower and upper case font, which the VIC sees only
+  in banks 0 and 2: the screen at $BC00, as PETSCII-Load has it. So
+  pages are a fourth thing PETSCII-Load can do (the flags' bit 3), and
+  everything a PETSCII screen already has comes with them: the counter,
+  the endings, the chain's staging of a screen at $BC00, the tools.
+- **A page is a screen, not a text.** The module stores codes and
+  colours and knows nothing of words, so a picture can be a page. The
+  tools turn text into screens (`.txt`: wrapped, headings; `.seq`: a C64
+  text file taken a line a row), and only the `.seq`'s rules have to be
+  the same on a C64.
+- **Packed a row at a time.** A page raw is 2,000 bytes; text packs to
+  about 400. Tokens stop at the end of a row's codes and of its colours,
+  so the module can unpack one row, stop, and go on later, which the
+  drawing needs.
+- **Drawn behind the beam.** There is one colour memory, so a page
+  can't be built aside and switched in. Each row is written only with
+  the beam clear of it: not in the row, and not within 60 lines above
+  it. The first two rows are written in the vertical blank, then the
+  beam overtakes the writer and the rest follow it down, a few each
+  frame. A row is begun only up to line 179, so it is done before the
+  next vertical blank and the music's tick is never late.
+- **What was left out.** Not with a scroller (its split is timed, and a
+  page being drawn would have to work round it) nor a font of its own
+  (cut to the characters shown: every page would have to be counted
+  in). Both could come later.
+
+### Mix-Load: a desk for any tune, with no change to a player
+
+The idea was Thalamus's Mix-E-Load, where the player remixes the
+loading tune. The first plan needed each tune's writes to the sound chip
+sent through a copy the desk could alter, which only some tunes allow.
+What was built needs nothing from the tune:
+
+- **The desk owns four registers.** `$D415`-`$D418`: the filter's
+  cutoff, its resonance and which voices go through it, its kind and the
+  volume. SlopLoad's own player writes them once, as a song starts.
+  Another tune may write them every step, so the desk writes its own
+  straight after the play call: for all but a few cycles a frame the
+  chip holds the desk's.
+- **Muting with the filter.** A voice sent to the filter while no
+  filter kind is switched on makes no sound: the SID's own behaviour.
+  So FLT at OFF is a mute for every voice routed to it, with no player
+  to ask.
+- **Voice 3 properly off**, where the player allows: SlopLoad's leaves
+  voice 3 out when its flags say so (it is how a game gets a voice for
+  effects). The desk sets that flag and closes the voice's gate.
+- **Hands off until asked.** A tune that works its own filter would
+  sound wrong the moment the module started. Nothing is written until
+  the stick first moves.
+- **What the tests found.** With a tune on the tape the stick read as
+  held down from the first tick: the kit's scan for the S key had left a
+  keyboard row selected in `$DC00`. And with no tune the module cleared
+  a flag at $C009, where no player was. Both were caught by checks
+  written for something else: the desk writing nothing before the stick
+  moves, and a moved module reaching into its old bank.
+
+### PAGES-LM, and a C side
+
+- **A program of its own, not a line in PETSCII-LM.** PETSCII-LM has
+  669 bytes left under its font buffer at $3800, and the first disk 14
+  blocks. Pages needed a text reader, a packer and a list of files.
+- **It builds on a module from the disk.** PETSCII-LM carries
+  PETSCII-Load inside it (3.9 KB). PAGES-LM reads it from a file
+  instead: any PETSCII screen's module will do (`PETSCII.LM`, or one
+  PETSCII-LM made, so the screech can be chosen there). It keeps the
+  code and the relocations and replaces the screen, the colours, the
+  settings and the message. A byte after PETSCII-Load's settings ("P",
+  +1044) says the module can show pages: an older one is refused, where
+  it would have written a module that silently showed one page.
+- **The same file as the PC's.** The text file's rules and the packing
+  are simple enough to be written twice: a line a row, nothing wrapped;
+  a run is three or more alike. `tests/pageslm.py` compares what it
+  writes with `tools/petscii.py`'s.
+- **A third side.** With DECK-CHECK on it the B side had 10 blocks
+  free, the A side 14. Rather than drop a demo, what is new goes on a C
+  side (`build/slopload64-c.d64`): PAGES-LM, the module it builds on, a
+  text file to try and its module, and Chute-Load, which moved there
+  from the B side to leave the notes room to grow. They grew: with 5
+  blocks left DECK-CHECK moved to the C side as well (0.20.0), and the B
+  side is the notes and what a module's writer needs. The .d81 has all
+  three.
+
+### The time still to load
+
+- **Seconds in the header, not a clock in the module.** A module could
+  time the load itself and estimate what is left from the rate so far,
+  with nothing from the tool. But such a count jumps about, and jumps up
+  when the player stops the tape to play on. The tool knows the tape, so
+  it says how long the part beside the module lasts (header +26, in
+  place of the blocks; +28 bit 7), and the module shows that less the
+  share loaded: the same sum as the blocks' count, with another number.
+  It only ever goes down, and stops with the tape.
+- **The header comes before what it measures.** The module is on the
+  tape before the program, and the program's blocks get their coding as
+  they are written. So `master()` runs itself first with no file to
+  learn each phase's seconds, then again with them, and once more if a
+  second changed (a chain's first counts the second's blocks, whose own
+  header is among them).
+- **By bytes, so not quite even.** The progress is the program's bytes
+  loaded, and blocks differ in how many pulses a byte takes. Against the
+  tape's own pulses the count is within 1.6 seconds at every block's
+  start on the test tapes, and meets it at 0:00.
+- **A byte.** 255 seconds at most. Beside a module the pulses are at
+  their longest already (h = 124), and 63 KB of the worst data is about
+  160 seconds, so a byte is enough; the tool says so if a load is ever
+  longer. A word would have needed a 16-bit sum in every module's kit,
+  and Crossy-Load and Flappy-Load had no room even for these 35 bytes
+  where they were.
+- **A screen's counter shows seconds, not 2:31.** A PETSCII screen's
+  counter is three cells in the author's picture. The same three digits
+  count seconds, with no change to PETSCII-Load or PETSCII-LM; the label
+  beside them is the author's.
+- **Not on SlopLoad 64 yet.** Writing a cassette a block at a time, it
+  codes each block as it goes: the module's header is on the tape before
+  the program's blocks are coded. It would have to read the program
+  twice, as it does for a .tap file, or guess.
 
 ## 9. Real tapes, CD and MP3
 
@@ -1301,6 +1485,42 @@ crashed during SEARCHING, in the first program's data at $2528. Without
 them, the next file's KERNAL leader ends the last pulse, and every load
 passed. Tape sides and `tools/speedtest.py`'s tapes keep the trailer only
 after their last file.
+
+### The inlay (`tools/inlay.py`)
+
+- **From the tape, not from a list.** The card's lists come from
+  decoding the tapes it is given (`rom_decode` and `decode_turbo`, as
+  `-info`), so a card can't disagree with its cassette, and a tape that
+  doesn't decode gets no card. A side's programs are found four KERNAL
+  blocks at a time; each one's turbo blocks are decoded up to the one
+  flagged last, and the next program starts where that ends (a side has
+  no trailer between programs), which gives each its start and its
+  loading time to the pulse.
+- **A picture of the page, and a PDF round it.** The pages are drawn as
+  pictures with Pillow, which was here already, at 600 dots an inch, and
+  the PDF is written by hand: each picture stored whole (deflated, not
+  JPEG, which Pillow's own PDF writer would use and which smears pixel
+  art) and placed at its real size in the page's middle. So the PNG and
+  the PDF are the same dots, the card's measures are whole dots, and a
+  C64 picture's pixels are each a whole number of them (4 at 600 dpi:
+  54 mm of the front's 65). Ghostscript draws the PDF back dot for dot;
+  the test checks that.
+- **The inside is the mirror.** Its panels are the outside's mirrored
+  across the sheet, and the card sits in the middle of the page, so the
+  two faces line up printed back to back. The lists are on the back of
+  the front: the flap is 16 mm wide and holds four lines.
+- **Two fonts.** Titles are in the modules' own 8 x 8 font, each font
+  pixel a whole number of dots (no smaller than 1.5 mm: a longer title
+  is refused); small text is a TrueType font found on the computer,
+  because that font has capitals and little punctuation, and falls back
+  to it (missing characters shown as `?`, and said) when there is none.
+- **The counter is an estimate, and optional.** A counter driven by the
+  take-up reel reads k x (sqrt(r0^2 + v d t / pi) - r0) / d: the reel's
+  turns for hub radius r0 (11 mm), tape speed v (47.6 mm/s) and
+  thickness d (18, 12 or 9 micrometres by the cassette's length). One
+  reading fixes k; more are fitted by least squares. Without a reading
+  there is no column: a made-up scale would be worse than none.
+- **No default publisher.** The card says who it is from only when told.
 
 ## 11. SlopLoad 64: the mastering tool on a C64
 
@@ -1691,3 +1911,238 @@ A tracked run costs two or three more monitor commands a leg, about
 0.6 ms each: a few percent of a long load. Tests that never ask (most of
 them, and all of SlopLoad 64's suite) run as they always did, in one
 plain resume.
+
+## 15. DECK-CHECK: a deck measured on the C64
+
+`c64/deckcheck.asm` (with `dcread.asm`, `dcshow.asm`, `dcblock.asm`; its
+tables from `tools/deckgen.py`), on the C side. The PC measures a deck
+from a dump of a calibration tape (`tools/realtape.py`); a C64 has only
+its own interrupt on the cassette's read line to time pulses with, and a
+megahertz to do the sums in. `tools/deckmodel.py` is the whole of it in
+Python, in the same whole numbers, and the tests compare the two.
+
+**The test tape** is realtape's calibration tape in its form (a pilot of
+4h pulses, a 10h sync, a marker of 12 known pulses, 6,144 more, a
+trailer), so `realtape.analyse` reads it too. Three things differ:
+
+- **The sets** are SlopLoad 64's, 19 of them: its writer's shortest pulse
+  is 208 cycles with the screen off too, so (52..68, 4), (72..100, 3) and
+  (104..124, 2) are every set a speed of its can use. The PC's 26 include
+  shorter ones it never writes, and lack four it does.
+- **The known pulses** come from a 16-bit shift register (taps $B400)
+  the C64 runs at its start, not from Python's generator.
+- **Which set a section is** is said by the tape, not worked out from
+  its speed: sets are 3.3% apart at the top, and a deck's wow moves a
+  pilot more than half of that (the first version took the nearest
+  quantum against the leader's speed, and put sections one set out on a
+  modelled deck with 1.8% of wow). Each section ends on two pulses four
+  times a pilot pulse long, which begin a new run of pilot pulses
+  wherever the search is, and the pilot after them is 2,000 pulses and
+  16 more for each set before it: the run's length at the sync is the
+  set, give or take 7 pulses, checked against the m its marker fits.
+  (Twice a pilot pulse was not enough: a new run's first bounds are a
+  half either way of its first pulse, and the next pilot fitted them.)
+
+**Timing a pulse.** CIA 2's timer A runs free from $FFFF; each edge's
+interrupt reads it. Three things were learnt the hard way:
+
+- **Two bytes of a running clock:** the high byte is read before the low
+  one and after it; where the two differ, the low byte says which side
+  of its wrap the stamp is. Counting the cycles between two reads and
+  correcting when the low byte was under that count was one out at the
+  boundary in VICE: one pulse in a few thousand came out 256 cycles
+  long and the next 256 short, which restarts the pilot search.
+- **Acknowledge first:** read at the interrupt's end, CIA 1's register
+  also cleared an edge that had come meanwhile, and the paths that ran
+  past a 208-cycle pilot pulse each lost a pulse, so the pilot's length
+  came out short and named the wrong set.
+- **The 6510 ends its instruction first** (and after a taken branch the
+  next one too): an edge is stamped up to 6 cycles late, 9 at the worst
+  seen, so a pulse is timed to within that. On a real deck's flutter it
+  adds a fraction of a cycle to the worst pulse; on a perfect tape the
+  margins read about 6 cycles under the quantum. It leans to the safe
+  side.
+
+**Two interrupts.** A pilot pulse every 208 cycles leaves the foreground
+too little to judge each one, so `hpilot` does the pilot search itself
+(126 cycles a pulse): the pulse against its bounds, a count, and every
+32nd pulse a half block: at a block's middle it takes the bounds the
+foreground made from the block before, at its end it leaves the clock's
+stamp for the foreground, which makes the block's sum from two stamps
+(no sum in the interrupt) and the next bounds from its mean. Bounds from
+one pulse threw good pulses out on a deck with 3% of flutter; bounds
+written by the foreground could be half written when a sync came. S, the
+pilot's measure, is the last 16 blocks' sums: 1,024 pulses, as realtape
+takes about the last 1,000. After the sync `hdata` (70 cycles) only puts
+each edge's stamp into a queue of 256, and the foreground works a pulse
+out in 205 cycles: its class and pair from a table a byte a pulse (four
+classes packed in a byte cost 38 cycles a pulse to unpack, and the
+quickest set has 364), how far it is from its place, the worst of each
+kind, the square of its difference from the last pulse of the same pair.
+The queue's most in the tests is 18.
+
+**What is measured, and how it differs from the PC's.** The margin is
+realtape's, in whole cycles (a pulse's place rounded to a cycle). Wow is
+the most and least of the 48 windows of 128 pulses (each window's time
+is two stamps; the PC slides a window, which a slow wow reads the same).
+Flutter is the root of half the mean squared difference between a pulse
+and the last one of the same class after the same class: such a pair
+shares the slow drift and the neighbour's shift that the PC takes out
+with a moving mean and a table, and needs no second pass. On eleven
+modelled decks the margins are within 2 cycles of the PC's, flutter
+within 6%, and the speeds named the same or a set is within 3 cycles of
+the rule's limit.
+
+**The speed** is realtape's `safe_at`, cross-multiplied so that nothing
+is divided (margin x h x 320 >= (20 x extra + 3h) x S), for the one
+speed SlopLoad 64 has: its sets with the screen off (extra 8) and, with
+a module, its sets with the jitter added as well.
+
+**Checking a tape's blocks** is `src/core.asm`'s interrupt copied (its
+pilot's measure, sync, both decoders with their speed vote, header and
+check), with the store taken out and a line kept for each block. The
+tape's first turbo block is the loader's own, which has no header: a
+first block whose nine bytes are no header is taken as that, 4 pages.
+
+**VICE's datasette** plays a tape +-0.5% off at 3 Hz by default
+(`-dstapewobbleamp 0` stops it). The first read-back run measured
+exactly that as wow, on a tape that had none.
+
+**Watching a tape's pulses** (`dcwatch.asm`) is for a head's screw, and
+the test tape is no use for that: a tape written and read on one deck
+carries that head's tilt both ways, so a deck reads its own tapes best
+wherever its head sits. The reference is a commercially duplicated
+original, so the view knows nothing of what the pulses should be: of
+each 128 it finds the commonest length (the fullest of 256 bins of 8
+cycles, then the mean of the pulses within 40 of it) and shows how the
+pulses lie about it, 2 cycles a column, with the spread of those in the
+picture and the count of those outside. On a leader that is the tone;
+on data, the commonest class. The screen has to be on, and a bad line
+holds an edge's interrupt up by 40 cycles: a pulse is kept only if both
+its edges were taken in the border (the raster at lines 252 to 48),
+which is a third of them on PAL. The interrupt comes through the
+KERNAL's vector (its 29 cycles are the same for every edge), the
+foreground waits in short instructions and keeps nothing while it draws:
+the pulses kept are within 4 cycles of the tape's.
+
+**Not in it:** saving a cassette as a .tap: that is the TAP reader (section 16), which needs an REU.
+**Room:** the A side has 14 blocks free and DECK-CHECK is 42; it was on
+the B side until the notes there needed the room, and is on the C side.
+
+## 16. An alignment section, a level loader, and the time on a C64
+
+**The alignment section** (`-align`, `src/align.asm`). A deck can't show
+its own head's tilt from a tape it wrote, but a tape can carry the means
+to set any deck to itself, as some commercial tapes did. The chicken and
+egg is the program: it has to load on the deck it is there to set. So it
+is an ordinary SlopLoad program at speed -12, whose pulses are 248
+cycles apart (the KERNAL's own are 144 to 160 apart), and the tape's
+real program follows as a second tape with a KERNAL part of its own. A
+second KERNAL part costs twenty seconds and buys the plainest hand-over
+there is: the program leaves through BASIC's cold start with LOAD in the
+keyboard buffer, and the second load is the one every tape has always
+had.
+
+*What the signal is.* A steady tone would say little: a tilted head
+dulls it, but its edges stay where they are until it is gone. What a
+tilt does to data is move each edge by what the pulses beside it are, so
+the signal is data: the four lengths of the tape's tightest pulse set in
+every order of three, 64 pulses, over and over. The tightest set is the
+one with the shortest pulse (a tilt takes the treble first), not the
+least h. The 64 are ordered so that any dozen in a row hold about as
+many of each: the program keeps only pulses in the border, twenty at a
+time, and with the lexicographic order of a de Bruijn sequence its four
+peaks stood 48, 25, 28 and 27 high.
+
+*What is measured.* The interrupt and the border rule are DECK-CHECK's
+live view (section 15). The deck's speed has to come out, as the loader
+takes it from a pilot, and a signal of data has no pilot: but edges
+moved by their neighbours leave the sum of the pulses alone, so the sum
+of the kept pulses against the sum of their places as the tape has them
+scales the places, each picture from the one before. With fewer than
+half the pulses within the picture the places go back to the tape's. An
+NTSC machine counts 3.8% more cycles a pulse, taken in at the start
+(1/32 + 1/128). The margin is (h - the worst pulse's distance from its
+place) / h: what the loader's own thresholds, halfway between two
+places, would have left. Moved by realtape's peak shift of 0.05 it shows
+66 against the 70 that leaves; the 4 are the C64's own timing.
+
+*The picture.* A cell a pulse was too slow to draw in one pass: 390
+cells at 48 cycles took most of a frame, and the last rows were written
+as the beam reached them. The picture is made in a buffer and copied to
+the screen from line 190, ten lines of the beam's a row from the top, so
+the beam is never in a row as it changes; the numbers follow at once.
+The cassette's interrupt is off meanwhile. tests/aligncheck.py --beam
+holds every changed cell to that.
+
+*Leaving.* A LOAD typed while the signal still plays could put its
+168-cycle pulses into the KERNAL's tape interrupt, which nests and
+crashes on pulses shorter than its own (the lesson of the tape sides'
+trailer). So the program leaves only on silence: nothing heard for a
+second and more with the deck's button down, after a good picture (or a
+key); the tape has four seconds of it. A written sound file needs the
+pause to be silence too: tools/audio.py now writes any pulse of 20 ms or
+more as an edge, silence, and a short half before the next edge.
+
+**The level loader** (`-levels`, `src/level.asm`) is stage 1 again:
+polled, the screen off, CIA 2's two timers as quantum and count, the
+pilot measured. What a resident loader adds is a header (a number, an
+address, a length, a key) and manners: no zero page, `$01`, `$D011`,
+`$D015`, `$D020` and the interrupt flag put back, CIA 1's timer A and
+mask not touched (a write of `$7F` to `$DC0D`, as stage 1 does, would
+take a game's interrupt away for good: the mask can't be read back). It
+is assembled where the game wants it, at mastering, as the show module
+is. Its nine header bytes xor to `$5A` where a block's of the main load
+xor to `$A5`: neither loader can take the other's header, and the tool's
+own check of the main load stops where the files begin (a run of one
+dibit in a level's data would otherwise look like a pilot to it one time
+in 256). Data that looks like a pilot can fool the level loader into
+reading nine bytes, never into loading: the magic byte and the check
+must both be right. A file past the one asked for turns the border red,
+which a damaged header never does, since its number can't be trusted.
+The motor: the KERNAL's interrupt starts it when PLAY is down and `$C0`
+is zero; `$C0` is still set from the KERNAL's own load when a SlopLoad
+tape has loaded, so the tape stands still under a game on that interrupt
+(tests/levelcheck.py waits three seconds before every call to hold it to
+that). The loader leaves `$C0` alone: it may be a game's own byte.
+
+**The time on SlopLoad 64.** The PC tool builds the tape twice to learn
+a phase's seconds. SlopLoad 64 has 24 bytes left, so its count as time
+is a pass of what it already has: before anything is written, each block
+that loads while the module runs is read and its coding chosen once
+more, and the chosen coding's cycles (which `choose` works out anyway)
+are added up with a round figure for what a block has besides (0.6
+seconds written a block at a time, 0.1 in one go). Nothing circular
+comes of it: the header that takes the seconds is a module's block, not
+one of those counted. The sum / 65536 / 15 is within a second or two of
+the tape (tests/timeleft.py). A chain's first module gets none of the
+tool's options on a C64, so only the second counts. The room came from
+one subroutine for the four places a block loop starts.
+
+**The TAP reader** (`c64/tapreader.asm`) is the TAP writer turned round:
+a cassette's pulses into an REU, then to a disk, since no drive keeps up
+with a tape. The whole of it is one loop, and what the loop may cost is
+set by the shortest pulse it should take (168 cycles): polled, since an
+interrupt's entry alone is a quarter of that. Three things came out of
+measuring it against the tape it read. (1) The clock is read before
+anything else at an edge. A first version looked at the clock's own
+turn flag first, five cycles on the rare path, and every edge after a
+turn was stamped late: one pulse in a thousand 16 cycles out, always
+where the clock had just gone round. Read after the stamp, the flag
+says which side of the stamp the turn fell by where the clock now is
+(near its top: before; near 0: just after, the next pulse's). (2) A
+turn of the clock is not a pause: with one turn and a borrow in the
+subtraction the pulse is a short one, and it goes the fast way; taken
+as a pause (four bytes, 200 cycles) it made the next edge late, every
+200 pulses. (3) Cycles / 8 is two table reads (the low byte's part, and
+the high byte's x 32), not three 16-bit shifts. (4) The clock's two
+bytes are read high, low, high, and when the high byte went down in
+between, the low byte says which high byte it goes with (read small:
+the first; large: the second). A shortcut there (the new high byte with
+a low byte of $FF) was up to 5 cycles out, and with the polling's 11
+that made one pulse in a hundred thousand 16 cycles out, more on some
+tapes than others: for a day it looked like the emulated C128's doing,
+until a trace of the loop's rare paths showed the edge that had come
+exactly as the clock turned. Every pulse now comes out within one byte
+of the tape's, on VICE's C64 and its C128, two in three or more exact.
+

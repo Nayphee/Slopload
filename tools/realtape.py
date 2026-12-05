@@ -36,12 +36,13 @@ def cal_symbols(seed=CAL_SEED, n=CAL_SYMBOLS):
     return [r.randrange(4) for _ in range(n)]
 
 
-def calibration_tap(path, sets):
+def calibration_tap(path, sets, seq=None):
     """sets: list of (h, m) pulse sets, as the tool will use them. Each
     section: a 4h pilot, a 10h sync, then the known classes in pulse set
-    m. Returns the pulse list written."""
+    m (seq: another sequence than cal_symbols(), as DECK-CHECK's on a
+    C64: tools/deckmodel.py). Returns the pulse list written."""
     p = [T.pulse(0, 64)] * int(5 * T.PAL_HZ / 256)        # 5 s: deck up to speed
-    seq = cal_symbols()
+    seq = cal_symbols() if seq is None else seq
     for h, m in sets:
         p += [T.pulse(0, h)] * 2000
         p += [T.pulse(3, h)]
@@ -108,10 +109,10 @@ def match(sections, sets):
     return best[1] if best else []
 
 
-def analyse(pulses, sets):
-    """Measure every calibration section found in a dump. sets as for
-    calibration_tap. Returns a dict for the report and -precomp."""
-    seq = cal_symbols()
+def analyse(pulses, sets, seq=None):
+    """Measure every calibration section found in a dump. sets and seq as
+    for calibration_tap. Returns a dict for the report and -precomp."""
+    seq = cal_symbols() if seq is None else seq
     found = find_sections(pulses)
     sections = match([(st, p0, identify(pulses, st, p0)[0]) for st, p0 in found], sets)
     res = {'sections': [], 'found': len(found)}

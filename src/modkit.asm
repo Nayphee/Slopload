@@ -30,7 +30,7 @@
 ;   scra scrb   its two screens (one screen: the same address twice)
 ;   gk_srow     the status line's offset in a screen (row x 40)
 ;   characters  c_space c_bar (9: 0-8 px filled, or with gk_barhalf = 1
-;               5: 0, 2, 4, 6, 8) c_barl c_barr c_pct
+;               5: 0, 2, 4, 6, 8) c_barl c_barr c_pct c_colon
 ;               c_digit0 (0-9 in a row)
 ;   texts       tx_loading tx_error tx_loaded (length first)
 ;   autopilot   (debug) a = 0 to press fire, $10 not
@@ -109,7 +109,8 @@ gk_kl   byte 0                  ; ... the raster line it last saw (low byte, bit
 gk_kh   byte 0
 gk_kt   byte 0
 gk_kpl  byte 0                  ; ... set when it plays (gk_kend)
-gk_blk  byte 0                  ; header +26: the program's blocks (gk_musinit)
+gk_blk  byte 0                  ; header +26: the program's blocks, or with -timeleft
+                                ; the seconds they take (gk_musinit)
 
 ; soundkey  s: music off and on
 soundkey
@@ -451,7 +452,9 @@ barc    sta tmp3
 ; leading zeros blank), or with -countdown (header +28 bit 3) the
 ; blocks still to load ("024" at 34-36, over the %): header +26, the
 ; program's blocks that load while the module runs, less their share
-; loaded
+; loaded. With -timeleft (+28 bit 7 as well) header +26 is the seconds
+; that takes, and their share still to come shows as minutes and
+; seconds ("2:31" at 33-36)
         ldy #0                  ; y: 0 the percent, 1 the count
         lda gk_opt
         and #8
@@ -479,6 +482,24 @@ barc    sta tmp3
         eor #$ff                ; the count: m less the blocks loaded
         sec
         adc tmp
+        bit gk_opt
+        bpl @pr
+        ldx #c_digit0-1         ; the time: the minutes at 33, a colon, then
+        sec                     ; the seconds' two digits (y 2: at 35)
+@mn     inx
+        sbc #60
+        bcs @mn
+        adc #60
+        pha
+        txa
+        sta scra+gk_srow+33
+        sta scrb+gk_srow+33
+        lda #c_colon
+        sta scra+gk_srow+34
+        sta scrb+gk_srow+34
+        pla
+        iny
+        bne @tn
 @pr     ldx #c_digit0-1         ; hundreds
         sec
 @h      inx
@@ -486,7 +507,7 @@ barc    sta tmp3
         bcs @h
         adc #100
         jsr @put
-        ldx #c_digit0-1         ; tens
+@tn     ldx #c_digit0-1         ; tens
         sec
 @t      inx
         sbc #10
