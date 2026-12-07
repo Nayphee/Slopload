@@ -1058,8 +1058,8 @@ down to make room for the second):
 python3 tools/slopload.py mytest.prg hello.tap -module build/modules/hello.lm -then build/modules/crossy.lm
 ```
 
-On a C64, `hello-load.lm` is on SlopLoad 64's B side (the second 1541
-disk; the .d81 has it too): choose it on line 3 (the module) or line 4
+On a C64, `hello-load.lm` is on SlopLoad 64's assets disk (the .d81
+has it too): choose it on line 3 (the module) or line 4
 (the second). A `.lm` of your own goes onto any disk with any disk tool.
 
 ## Check it
@@ -1235,7 +1235,7 @@ of its memory or can move out of its way (every demo can). A module of several p
 first (`prglm.py my.lm main.prg font.prg -lower main8.prg font8.prg`).
 
 **On a C64**, PRG-LM does the same. It is a BASIC program, `prg-lm` on
-SlopLoad 64's B side (the second 1541 disk, and the .d81), and its
+SlopLoad 64's tools disk (and the .d81), and its
 listing is below. Put your assembler's two programs on a disk, then:
 
 ```
@@ -1287,7 +1287,7 @@ top left.
    as well: a name for each `@` label, brackets in the five sums with
    a product (`textat = bitmap+(3*320)+(14*8)`, `sta
    screen+(18*40),x`), and its tables of addresses split, one or two
-   to a line. Or read it in: the B side has both, spelt this way, as
+   to a line. Or read it in: the assets disk has both, spelt this way, as
    text files (`LEAST.S` and `HELLO.S`), and back arrow, then E, reads
    a text file in (a SEQ file with a line of source on each line).
 3. Back arrow, then 5, assembles to a file: name it `LEAST.PRG`. It

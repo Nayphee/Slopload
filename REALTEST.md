@@ -105,7 +105,7 @@ Turbo Control set to "U64 Turbo Registers" (the pauses between blocks
 should be shorter), and on a C128 in C64 mode. A SuperCPU only makes .tap
 files (test 4's first half).
 
-**10. DECK-CHECK** (on the C side, `slopload64-c.d64`, and the .d81):
+**10. DECK-CHECK** (on the tools disk, `slopload64-tools.d64`, and the .d81):
 which speed this deck can take, found on the C64 alone. A cassette you
 can write over, wound past its clear leader.
 
@@ -154,7 +154,7 @@ program once more first (a row of dots). Loading the tape, the status
 line should count minutes and seconds down to 0:00 as the program
 comes in, near enough to a watch.
 
-**13. The TAP reader** (the C side, `slopload64-c.d64`, and the .d81;
+**13. The TAP reader** (the tools disk, `slopload64-tools.d64`, and the .d81;
 an REU, and a drive with room: a 1581 or an SD2IEC). `LOAD"TAPREADER",8`,
 RUN, PLAY with test 1's cassette in, STOP on the deck at its end. It
 should say about how long the tape was; give it a drive and a name.
@@ -164,6 +164,17 @@ TAP writer should write it to another cassette that loads.
 **14. A game's later files** needs a game that calls the level loader
 (`-levels`): there is none among the test files yet. `tests/levelcheck.py`
 has a small one in its source.
+
+**15. The screen on while it loads** (`-screenon`: a tape or a .tap
+made on the PC with it, a module on it, at speed 0). From the moment the
+C64's own loader hands over: a black screen in a black border, the lines
+in the border alone; then the module; after it the black screen and the
+lines again until the program starts. Worth watching for: a flash of
+colour inside the black screen at any moment, the lines crossing it, a
+picture cut off part way down. And whether it loads: the first four
+seconds (the loader itself) have a little less margin with the screen on
+than without, so a deck that only just reads speed 0 would fail here
+first, with a red border before the module ever shows.
 
 ## What to send back
 

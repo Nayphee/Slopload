@@ -45,7 +45,7 @@ part is:
 **From a program.** What an assembler writes is a program, a `.prg`: its
 load address, then its bytes. A module of one part as a `.lm` is that
 file with the part's length put in after the address. `tools/prglm.py`
-on a PC and PRG-LM on a C64 (a BASIC program, on SlopLoad 64's B side
+on a PC and PRG-LM on a C64 (a BASIC program, on SlopLoad 64's tools disk
 and printed in `LMGUIDE.md`) write a `.lm` from an assembler's
 programs, one for each part, with its relocations if they are given
 the same programs assembled a bank lower ("Making a module that

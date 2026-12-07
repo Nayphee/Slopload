@@ -1,5 +1,56 @@
 # SlopLoad releases
 
+## 0.21.0 (2026-12-07)
+
+**The lines in the border alone: `-screenon`** (the PC tool). The
+loader's own parts have the screen off, which shows the border's colour
+all over: the loading lines cross the whole picture. With `-screenon`
+the screen is on and black from stage 1's first instruction, so a tape
+starts with a black screen in a black border and the lines come up in
+that border, as classic loaders had them; then the module shows; after
+it the black screen and the lines again to the program's start. The
+black is a mode the VIC shows as black whatever is in memory (`$D011` =
+`$7B`), so nothing is cleared and the loader's code at $0400 doesn't
+show; the tool changes two bytes on the tape it makes (stage 1's and
+the core's stores to `$D011`) and the loader's code is the same as on
+every tape. A module is still called with the screen off: 94 bytes in
+two small blocks ahead of it (`src/scron.asm`, $02A7 and $0334) turn
+the screen off at the bottom of a frame before its init, pause the
+lines where they go on through the module until its first frame has its
+own screen up, and after its stop put 40 columns back for the final
+part. A screen that shows
+delays tape edges by up to 43 cycles on every eighth line, so those
+parts get 48 cycles more margin (the loader itself, read by stage 1's
+loop, 52) and are slower: a 29 KB program with Flappy-Load at speed 0
+96.5 seconds, 102.4 with the option; with no module 64 and 86. At speed
+0 and below the loader's 3 pages keep ±72 cycles for the deck (the tool
+says so). With a tune its own screen is as without; `-showstripes`
+keeps the screen on and black through it. `tests/screenon.py` times
+every edge stage 1 and the core take with the screen on (49 and 46
+cycles out at the worst, PAL, NTSC and the C128), and goes frame by
+frame through a module's start and stop: no frame with anything in the
+window but black before the module's own picture, and none after it.
+Tapes made without the option are the same, byte for byte.
+
+**The C64's disks by what is on them.** Three 1541 disks, and the
+1581's with all three, as before; but no longer a side at a time as
+things were added. `build/slopload64-tools.d64` has every program:
+SlopLoad 64 first, the TAP writer and the TAP reader, DECK-CHECK,
+PETSCII-LM, PETSCII-ED, PAGES-LM, PICTURE-LM, SID-SLM and PRG-LM (429
+of 664 blocks). `build/slopload64-docs.d64` has NOTES and its chapters
+(555). `build/slopload64-assets.d64` has what the tools work on: the
+demo modules (the six games, Mix-Load, OZ GOLD, the PETSCII screen's,
+Hello-Load, the pages'), the PETSCII screens, `pages.seq`, the picture
+and its loading sprite, the tunes as `.slm` and `.sid`, and the sources
+`least.s` and `hello.s` (456). The old images (`slopload64.d64`,
+`slopload64-b.d64`, `slopload64-c.d64`) are gone. With one drive,
+change the disk as files are asked for: SlopLoad 64 keeps the module
+and the tune in memory once they are chosen, so the assets disk can
+come out before the program's goes in. `tests/diskcheck.py` holds each
+disk to its list, each file to its source, and nothing on two of them;
+five new cases run SlopLoad 64 from the disks as made, the assets in a
+drive of their own that is taken away before the tape is written.
+
 ## 0.20.0 (2026-12-05)
 
 **The TAP reader: a cassette to a .tap file, on the C64.** The TAP

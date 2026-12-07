@@ -191,7 +191,10 @@ X and Y are yours; leave the stack as you found it.
   colours (your VIC bank: `jsr gk_bank`, which finds it from where the
   module is, bank 3 or, moved, bank 2), call `gk_musinit`,
   `sidinit` and `musicgo`, draw everything, and leave the screen off
-  (`$D011` = `$0B`): your frame turns it on.
+  (`$D011` = `$0B`): your frame turns it on. (A tape made with
+  `-screenon` has the screen on, black, until then: the tool's own code
+  on the tape switches it off before it calls your `init`, so the
+  screen is off here on every tape, and nothing changes for a module.)
 - **`frame`**: called in a loop, one frame each. It waits for the raster
   itself, does one tick of your module (5 in 6 frames on NTSC: keep its
   speed the same as PAL), calls `status` once, and returns with the

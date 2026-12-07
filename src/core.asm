@@ -493,8 +493,8 @@ cinit   sei
         lda pt_auto
         beq @gl
 gend    jsr g_stop
-        lda #$0b
-        sta $d011
+gscr    lda #$0b                ; the screen off (slopload.py -screenon: $7b, on
+        sta $d011               ; and black: the final phase's lines in the border)
         lda #0
         sta $d015
         sta $d418

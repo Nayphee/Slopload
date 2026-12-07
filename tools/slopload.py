@@ -162,6 +162,13 @@ Options (only the ones that differ from the defaults are needed):
   -cycle             the border's colour one on with every 256 bytes
                      loaded, under an effect or one colour (-stripes
                      thin, eor:N, black, 6 ...): 3 cycles a pulse
+  -screenon          the screen on, black, while the loader's own parts
+                     load (the start, before a module shows, and the end,
+                     after it): the loading lines in the border alone, as
+                     classic loaders had them, not all over the picture.
+                     Those parts are slower: a screen that shows holds
+                     the CPU a moment on every eighth line, so they get
+                     the margin of a module's (48 cycles more)
   -blocksize N       bytes per block (default 4096): after a tape error,
                      rewinding one block's worth is enough to retry
   -levels FILE,...   files the program loads later, itself (a game's
@@ -313,6 +320,18 @@ GAME_JITTER_DEFAULT = 48
 # (GAME_JITTER_MAX) takes two
 SPRITE_JITTER = {1: 8, 2: 16}
 GAME_JITTER_MAX = 64            # a pilot of h = 124 must still fit the unmeasured window
+# -screenon: the screen on (and black: SCREEN_ON, a mode the VIC shows as
+# black whatever is in memory, the extended colour and bitmap bits both
+# set) while the loader's own parts load. Its bad lines hold the CPU up
+# to 43 cycles when an edge comes, so those parts get a module's margin:
+# the worst edge timing error there (tests/screenon.py measures both):
+# the core's interrupt under its idle loop, and stage 1's polled reading
+# of the core itself (its wait loop's 7 cycles on top)
+SCREEN_JITTER = 48
+SCREEN_JITTER_S1 = 52
+SCREEN_ON, SCREEN_OFF = 0x7b, 0x0b
+SCREEN_AT = 0x0334             # src/scron.asm, round a module's init and stop: the tape buffer (to
+SCREEN_AT2 = 0x02a7            # $0377), and the bytes below stage 1's low part
 # The core's interrupt, cycles per pulse of each class (0-3), and what
 # completing a byte adds: the worst over the decoder's states, from
 # tests/irqcycles.py (which checks these against the core). With the
@@ -468,7 +487,7 @@ ALIASES = {'mixtape': 'tapeside', 'analyze': 'analyse', 'measure': 'core'}
 SOUND_OPTS = {'rate', 'bitrate', 'invert'}
 PRG_OPTS = ('init', 'inita', 'play', 'calls', 'clock')     # a PRG tune's (-sid tune.prg)
 TAPE_OPTS = {'speed', 'bootspeed', 'blocksize', 'leader', 'precomp', 'hires', 'core', 'stripes', 'showstripes',
-             'cycle', 'align'}
+             'cycle', 'align', 'screenon'}
 SIDE_ONLY = {'tape', 'side', 'margin', 'random'}
 MODE_OPTS = {
     'master': TAPE_OPTS | SOUND_OPTS | {'filename', 'module', 'start', 'status', 'autorun', 'nomotor',
@@ -527,7 +546,7 @@ def parse_args(argv):
                 opts['autorun'] = True
             elif k in ('nomotor', 'invert', 'random', 'showstripes', 'fade', 'wait', 'waitgame', 'countdown',
                        'timeleft', 'cycle', 'drawin', 'screech',
-                       'spriteexpand'):
+                       'spriteexpand', 'screenon'):
                 opts[k] = True
             elif k in ('tapeside', 'mixtape'):
                 opts['tapeside'] = True
@@ -866,6 +885,41 @@ def chain_shim(a, b, pstep, cs):
     return dict(addr=org, data=bytes(data), cframe=labs['cframe'], cstop=labs['cstop'], labs=labs)
 
 
+def screen_switch(cs, s1lo, init, hand, frame, stop, strs, tune, cyc):
+    """src/scron.asm assembled for a tape (-screenon): what goes round a
+    module's init (the screen off for it, as every module is promised),
+    its first frame (the lines back after it) and its stop (40 columns
+    again for the final phase). cs: the core's symbols; s1lo: where
+    stage 1's low part starts; init: the init the core calls; hand: the
+    module's, handed over to after the music first (or init again);
+    frame, stop: the frame and the stop the core calls (the module's, or
+    a chain's switch's); strs: the lines on through the module
+    (-showstripes: they stop for an init, the border black, and come
+    back when a screen is up again); tune: init is a tune's player (a
+    tune alone, the music first), which never turns the screen on: with
+    strs the screen on and black again after it; cyc: the core's cycle
+    byte for an init and after it (-cycle: bit and inc; else the byte as
+    it is, twice). dict(parts: [(address, bytes)], and its labels'
+    addresses)"""
+    import build as B
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        org, data, labs = B.assemble(os.path.join(ROOT, 'src', 'scron.asm'), 'scron_placed',
+                                     {'scat': SCREEN_AT, 'scat2': SCREEN_AT2, 'sc_init': init, 'sc_hand': hand,
+                                      'sc_frame': frame, 'sc_stop': stop,
+                                      'sc_strs': 0x20 if strs else 0, 'sc_bord': 0x8c if strs else 0x2c,
+                                      'sc_tail': 0xea if strs and tune else 0x60,
+                                      'sc_cyoff': cyc[0], 'sc_cyon': cyc[1],
+                                      'sc_last': cs['errshow'] if strs else cs['stroff'],
+                                      'strph': cs['strph'], 'stroff': cs['stroff'], 'cycle': cs['cycle']})
+    assert org == SCREEN_AT2 and labs['scend2'] <= s1lo, "src/scron.asm runs into stage 1's low part"
+    assert labs['scend'] <= CHAIN_AT, "src/scron.asm runs into a chain's switch"
+    return dict(parts=[(SCREEN_AT2, bytes(data[:labs['scend2'] - org])),
+                       (SCREEN_AT, bytes(data[SCREEN_AT - org:labs['scend'] - org]))],
+                **{k: labs[k] for k in ('scinit', 'schand', 'scframe', 'scstop', 'scpre', 'scon', 'scv')})
+
+
 # ---- -levels: files the program loads later, with the level loader (src/level.asm)
 LEVEL_MAGIC, LEVEL_SEED = 0xa7, 0x5a
 LEVEL_NAME = 'the level loader'
@@ -972,7 +1026,7 @@ def align_part(o, sets, table=None):
         at = 2 + sy[name] - 0x0801
         prg[at:at + n] = v.to_bytes(n, 'little')
     po = dict(parse_args([])[0], speed=ALIGN_SPEED, filename='align', leader=o['leader'])
-    for k in ('stripes', 'cycle', 'precomp', 'hires'):
+    for k in ('stripes', 'cycle', 'precomp', 'hires', 'screenon'):
         if o.get(k) is not None:
             po[k] = o[k]
     import tempfile
@@ -1277,14 +1331,35 @@ def master(prg, tap, o, quiet=False):
                 raise Fail(f"{g.get('path', 'the module')}: it doesn't leave the border to the loader (its"
                            " header's byte 27: MODULES.md), so -showstripes (or -cycle, which keeps the lines"
                            " on) can't go with it")
+    # -screenon: the loader's own parts (stage 1, the core before a module
+    # shows and after it, a load with no module) with the screen on and
+    # black, read with its bad lines (SCREEN_JITTER). A tune keeps its own
+    # screen (off: one colour all over, lighter as the tape loads) and its
+    # own speed, unless the lines go on through it (-showstripes): then
+    # the screen on and black there as well, the lines in the border
+    scron = bool(o.get('screenon'))
+    sj = SCREEN_JITTER if scron else 0
+    tune_on = scron and bool(o.get('showstripes'))          # (the tune alone, the music first)
+    if tune_on and show == 'music':
+        screen_on, jit = True, game['jitter']
     h_game = min(H_MAX, ceil4(speed_h(o['speed']) + jit))
     h_chain = min(H_MAX, ceil4(speed_h(o['speed']) + jit_a)) if chainb else None
-    h_boot = max(H_MIN_BOOT, speed_h(o['bootspeed']))
-    h_pre = max(H_MIN_BOOT, speed_h(o['speed']))    # (the music first: the screen off, as the tune alone)
+    h_dark = max(H_MIN_BOOT, speed_h(o['bootspeed']))       # the screen off (the level loader's files too)
+    h_boot = min(H_MAX, ceil4(h_dark + sj)) if scron else h_dark
+    h_core = min(H_MAX, ceil4(h_dark + SCREEN_JITTER_S1)) if scron else h_boot   # (the core, read by stage 1)
+    pmin_dark = pmin_boot
+    if scron:
+        pmin_boot = pmin_game
+    jit_boot = max(8, sj)
+    # (the music first: the screen off, as the tune alone; -screenon with
+    # the lines on: its player's jitter, once it is known)
+    h_pre, pmin_pre, jit_pre = max(H_MIN_BOOT, speed_h(o['speed'])), pmin_dark, 8
     if screen_on:
         h_live, pmin_live = h_game, pmin_game
+    elif scron and game is None:
+        h_live, pmin_live, jit = min(H_MAX, ceil4(max(H_MIN_BOOT, speed_h(o['speed'])) + sj)), pmin_game, sj
     else:
-        h_live, pmin_live = max(H_MIN_BOOT, speed_h(o['speed'])), pmin_boot
+        h_live, pmin_live = max(H_MIN_BOOT, speed_h(o['speed'])), pmin_dark
     live_phase = {'none': 'program', 'module': 'program, second module running' if chainb else 'program, module running',
                   'picture': 'program, picture showing', 'picmusic': 'program, picture and music',
                   'music': 'program, music playing'}[show]
@@ -1538,7 +1613,7 @@ def master(prg, tap, o, quiet=False):
             # play calls a frame (x 256, the most of PAL's and NTSC's) x the
             # longest call x 1.3, plus 900, out of an NTSC frame (less a
             # picture's bad lines)
-            game['share'], calls256 = tune_share(mus, pic)
+            game['share'], calls256 = tune_share(mus, pic or (tune_on and show == 'music'))
             if game['share'] < 25:
                 raise Fail(f"the tune needs {mus['play_cycles']} cycles {calls256 / 256:.1f} times a frame:"
                            " too much to load beside it")
@@ -1575,9 +1650,13 @@ def master(prg, tap, o, quiet=False):
                          " playing (its header's byte 27, bit 4)")
         else:
             early = music_stage(mus, mus['claims'] + game['claims']
-                                + ([(a, a + len(d)) for a, d, io in pic['parts'] if not io] if pic else []), song)
+                                + ([(a, a + len(d)) for a, d, io in pic['parts'] if not io] if pic else []), song,
+                                lit=tune_on)
             if early is None:
                 early_why = "no room for its player (the show module) beside the tune and the module"
+            elif tune_on:                       # (-screenon, the lines on: the screen on through it)
+                h_pre, pmin_pre = min(H_MAX, ceil4(speed_h(o['speed']) + early['jitter'])), pmin_game
+                jit_pre = max(8, early['jitter'])
         if early_why and ms == 'before':
             raise Fail(f"-musicstart before: {early_why}")
     for g in [game] + ([chainb] if chainb else []) if game else []:
@@ -1744,8 +1823,29 @@ def master(prg, tap, o, quiet=False):
 
     def nchunks(parts):
         return sum(-(-len(p[1]) // o['blocksize']) for p in parts)
+    # -screenon: the final phase's screen on and black; round a module's
+    # init the screen off (src/scron.asm, loaded first of its parts: the
+    # core's pt_init and the music first's hand-over go through it)
+    scr = None
+    if scron:
+        put('gscr', SCREEN_ON, at=1)
+        if game:
+            cy = core[cs['cycle'] - 0x0400]
+            wrap = bool(o.get('showstripes')) and show != 'music'    # (the lines back after a module's
+            scr = screen_switch(cs, sym('stage1')['s1lo'],          # first frame: scframe)
+                                early['init'] if early else game['init'], game['init'],
+                                shim['cframe'] if shim else game['frame'],
+                                shim['cstop'] if shim else game['stop'],
+                                o.get('showstripes'), bool(early) or show == 'music',
+                                (0x2c, 0xee) if cy == 0xee else (cy, cy))
+            put('pt_init', scr['scinit'], 2)
+            put('pt_stop', scr['scstop'], 2)        # (the music first: these two the hand-over's)
+            if wrap:
+                put('pt_frame', scr['scframe'], 2)
     if early:                                     # the music first: the stage is the core's
         boot_parts = [(mus['addr'], mus['data']), (early['addr'], early['data'])]   # module until the
+        if scr:
+            boot_parts[:0] = scr['parts']
         stage_parts = ([(a, d, io) for a, d, io in (pic['parts'] if pic else [])]  # first's parts are in
                        + [(a, d, False) for a, d in game.get('extra', [])] + [(game['addr'], game['data'], False)]
                        + ([(shim['addr'], shim['data'], False)] if shim else []))
@@ -1754,10 +1854,13 @@ def master(prg, tap, o, quiet=False):
             raise Fail(f"the music first: {nseq} blocks before the module starts, 255 at most (-blocksize)")
         h0 = early['hand']                        # its hand-over: when, to what, the progress then
         early['data'][h0] = nseq
-        early['data'][h0 + 1:h0 + 9] = struct.pack('<HHHH', game['init'], shim['cframe'] if shim else game['frame'],
-                                                   shim['cstop'] if shim else game['stop'],
+        early['data'][h0 + 1:h0 + 9] = struct.pack('<HHHH', scr['schand'] if scr else game['init'],
+                                                   scr['scframe'] if scr and wrap else
+                                                   shim['cframe'] if shim else game['frame'],
+                                                   scr['scstop'] if scr else shim['cstop'] if shim
+                                                   else game['stop'],
                                                    min(65535, round(16777216 / neff)) if shim else step)
-        put('pt_init', early['init'], 2)
+        put('pt_init', scr['scinit'] if scr else early['init'], 2)
         put('pt_frame', early['frame'], 2)
         put('pt_stop', early['stop'], 2)
         put('pt_step', min(65535, round(16777216 / max(1, sum(len(p[1]) for p in stage_parts)))), 2)
@@ -1773,6 +1876,9 @@ def master(prg, tap, o, quiet=False):
         hpart[ss['s1bc'] + 1 - 0x0351] = scol
         if scol == 2:                             # (its tape error red on red: pink, as
             hpart[ss['s1bad'] + 1 - 0x0351] = 10  # the core's on a red border)
+    if scron:                                     # the screen on and black from its first instructions
+        assert hpart[ss['s1scr'] + 1 - 0x0351] == SCREEN_OFF
+        hpart[ss['s1scr'] + 1 - 0x0351] = SCREEN_ON
     hpart = bytes(hpart)
     header = bytes([3, s1lo & 255, s1lo >> 8, 0x04, 0x03]) + petscii_name(name) + hpart
     header += bytes([0x20]) * (192 - len(header))
@@ -1794,8 +1900,8 @@ def master(prg, tap, o, quiet=False):
 
     # ---- turbo: the core (stage 1 has no header for it)
     t0 = sum(pulses)
-    pulses += enc([0] * pilot_len(PILOT_CORE, h_boot) + [3]
-                  + T.turbo_classes(bytes(core) + bytes([T.xor_all(core)])), h_boot)
+    pulses += enc([0] * pilot_len(PILOT_CORE, h_core) + [3]
+                  + T.turbo_classes(bytes(core) + bytes([T.xor_all(core)])), h_core)
     times['core'] = sum(pulses) - t0
 
     seq = [0]
@@ -1848,12 +1954,12 @@ def master(prg, tap, o, quiet=False):
         bb0, sb = split(boot_parts), split(stage_parts)
         for i, (a, d, io) in enumerate(bb0):
             emit(a, d, T.F_GAMEREADY if i == len(bb0) - 1 else 0, h_boot, pilot_next(), 0,
-                 'music first', pmin_boot)
+                 'music first', pmin_boot, jit_b=jit_boot)
         done, ns = 0, sum(len(d) for _, d, _ in sb)
         for i, (a, d, io) in enumerate(sb):
             emit(a, d, T.F_MAINEND if i == len(sb) - 1 and not live_blocks and not chainb else 0,
                  h_pre, pilot_next(), min(255, (256 * done) // max(1, ns)), 'module, the music playing',
-                 pmin_boot, early['share'] / 100, io=io)
+                 pmin_pre, early['share'] / 100, io=io, jit_b=jit_pre)
             done += len(d)
         assert seq[0] == early['data'][early['hand']], (seq[0], early['data'][early['hand']])
     elif game:
@@ -1868,6 +1974,8 @@ def master(prg, tap, o, quiet=False):
             parts.insert(0, (mus['addr'], mus['data'], False))
         if shim:
             parts.append((shim['addr'], shim['data'], False))
+        if scr:
+            parts[:0] = [(a_, d_, False) for a_, d_ in scr['parts']]
 
         def blocks_of(parts):
             out = []
@@ -1886,7 +1994,7 @@ def master(prg, tap, o, quiet=False):
         last = T.F_GAMEREADY | (0 if db else ends)
         for i, (a, d, io) in enumerate(gb):
             emit(a, d, last if i == len(gb) - 1 else 0, h_boot, pilot_next(), 0, 'module data',
-                 pmin_boot, io=io)
+                 pmin_boot, io=io, jit_b=jit_boot)
         # a picture drawn in: its colours, screen and bitmap while it shows,
         # as the program loads then (its jitter, its share)
         jd = game['jitter'] + (SPRITE_JITTER[spr['across']] if spr else 0)
@@ -1922,7 +2030,7 @@ def master(prg, tap, o, quiet=False):
         fl = T.F_LAST if i == len(later_blocks) - 1 else 0
         emit(a, d, fl, h_boot, PILOT_RESUME if i == 0 else PILOT_BLOCK, 255,
              'program, after the module' if show == 'module' else 'program, after the show',
-             pmin_boot)
+             pmin_boot, jit_b=jit_boot)
 
     if seq[0] > 256:                    # (a block's number is a byte: the core finds its place by it)
         raise Fail(f"{seq[0]} blocks on the tape, 256 at most: a larger -blocksize")
@@ -1931,14 +2039,15 @@ def master(prg, tap, o, quiet=False):
     lvsay = []
     for i, (la, ld, ln) in enumerate(levels):
         i0 = len(pulses)
-        pulses += enc(level_classes(i, la, ld, h_boot), h_boot)
-        spans.append((i0, len(pulses), h_boot, f'file {i} ({ln})', 8))
+        pulses += enc(level_classes(i, la, ld, h_dark), h_dark)
+        spans.append((i0, len(pulses), h_dark, f'file {i} ({ln})', 8))
         lvsay.append((i, la, ld, ln, sum(pulses[i0:])))
     aligned = None
     if o.get('align') is not None and tap is not None and not DRY[0]:
         # -align: SlopLoad ALIGN and its signal first (a tape side's part,
         # tap None, gets none: its side does)
-        pre, aligned = align_part(o, {(r[5], r[8]) for r in report} | {(h_boot, 4)}, table)
+        pre, aligned = align_part(o, {(r[5], r[8]) for r in report} | {(h_boot, 4), (h_core, 4)}
+                                  | ({(h_dark, 4)} if levels else set()), table)
         pulses[:0] = pre
         rom_end += len(pre)
         nmain += len(pre)
@@ -1961,7 +2070,7 @@ def master(prg, tap, o, quiet=False):
     # ---- check: decode it again with the model of the decoder
     got = T.decode_turbo([max(8, round(v)) for v in back[:nmain]], rom_end, pages)
     if levels:                          # ... and the level loader's files, as it reads them
-        lg = level_decode(back[nmain:], h_boot)
+        lg = level_decode(back[nmain:], h_dark)
         if [(n_, a_, d_, True) for n_, (a_, d_, _) in enumerate(levels)] != lg:
             raise Fail(f"self-check failed: the level loader's files: {len(lg)} decoded of {len(levels)},"
                        f" {sum(1 for x in lg if x[3])} with a right check")
@@ -1981,7 +2090,8 @@ def master(prg, tap, o, quiet=False):
     if quiet:
         return dict(pulses=pulses, spans=spans, name=name_shown(name), addr=maddr, end=mend,
                     seconds=sum(pulses) / T.PAL_HZ, trailer=TRAILER_PULSES,
-                    sets={(r[5], r[8]) for r in report} | {(h_boot, 4)},
+                    sets={(r[5], r[8]) for r in report} | {(h_boot, 4), (h_core, 4)}
+                    | ({(h_dark, 4)} if levels else set()),
                     secs={k: round(v / T.PAL_HZ) for k, v in times.items()})
 
     # ---- report
@@ -2143,8 +2253,24 @@ def master(prg, tap, o, quiet=False):
               f" after a tape error{': red is its own colour' if scol == 2 else ''})")
     elif smode == 'block':
         print("  border: a colour a block (its number, through all 16), no stripes")
-    print(f"  bootspeed {o['bootspeed']}: margin at least +-{h_boot} cycles with the screen off;"
-          f" shortest pulse per set {sets(boot_sets(o['bootspeed']))}")
+    if scron:
+        def left(h, j):                 # what the pilot window's limit leaves the deck, where it bites
+            return (f"; {H_MAX} at most, the core's pilot window: +-{H_MAX - j} left for the deck (speed"
+                    f" {19 - (H_MAX - j) // 4}'s)" if h_dark + j > H_MAX and H_MAX - j < h_dark else "")
+        print(f"  -screenon: the screen on and black, the loading lines in the border alone, while the loader's"
+              " own parts load (the start" + (", before the module shows, and the end, after it" if game else
+                                              " to the end") + ")"
+              + ("; through the tune too, the lines on" if tune_on and (early or show == 'music') else
+                 "; the tune's own screen as it is without" if early or show == 'music' else "")
+              + ("; " + ' and '.join(f"${a_:04X}-${a_ + len(d_) - 1:04X}" for a_, d_ in scr['parts'])
+                 + " switch it off for a module's init, and after its stop put 40 columns back" if scr else ""))
+        print(f"  bootspeed {o['bootspeed']}: margin at least +-{h_boot} cycles in those parts ({h_dark} + {sj}"
+              f" for the screen's bad lines{left(h_boot, sj)}); the core itself, which stage 1 reads in a loop,"
+              f" +-{h_core} ({h_dark} + {SCREEN_JITTER_S1}{left(h_core, SCREEN_JITTER_S1)}); shortest pulse per"
+              f" set {sets(pulse_sets(h_boot, pmin_boot))}")
+    else:
+        print(f"  bootspeed {o['bootspeed']}: margin at least +-{h_boot} cycles with the screen off;"
+              f" shortest pulse per set {sets(boot_sets(o['bootspeed']))}")
     print("   seq  address       bytes  key  flags   h  pulses     seconds  bytes/s  cpu  phase")
     for s, a, n, key, fl, h, dt, ph, m, pfx, sh in report:
         code = f"{m}h+{'pfx' if pfx else '2b'}"
@@ -2161,7 +2287,7 @@ def master(prg, tap, o, quiet=False):
         tot += v
     print(f"  {'total':28s} {sec(tot):7.1f} s   (self-check: all {len(got)} turbo blocks decode)")
     if lvsay:
-        print(f"  then, for the level loader (each with {PILOT_LEVEL:.0f} s of pilot; h {h_boot}, 2 bits a pulse):")
+        print(f"  then, for the level loader (each with {PILOT_LEVEL:.0f} s of pilot; h {h_dark}, 2 bits a pulse):")
         for i, la, ld, ln, cyc in lvsay:
             print(f"    file {i:<3d} {ln}  ${la:04X}-${la + len(ld) - 1:04X} ({len(ld)} bytes) {sec(cyc):7.1f} s")
         print(f"  {'with them':28s} {sec(tot + sum(x[4] for x in lvsay)):7.1f} s   (self-check: every file decodes"
@@ -2433,13 +2559,14 @@ def tune_share(mus, pic=False):
     return min(85, 100 * (avail - need) // avail if need < avail else 0), calls256
 
 
-def music_stage(mus, avoid, song):
+def music_stage(mus, avoid, song, lit=False):
     """the music first (-musicstart before): SlopLoad's show module, the
     tune alone with the screen off, placed clear of the loader, the tune
     and avoid (the module's memory: its parts load while this plays), and
     its header set for the tune; dict as find_game's, or None (no room).
     The tool fills in its hand-over (+78 to +86) once the blocks are
-    known"""
+    known. lit: the screen on meanwhile (-screenon with the lines on:
+    its bad lines out of the loader's share, as a picture's)"""
     import build as B
     import contextlib
     import io
@@ -2458,7 +2585,7 @@ def music_stage(mus, avoid, song):
         return None
     org, data, labs = asm(base)
     d = bytearray(data)
-    share, _ = tune_share(mus)
+    share, _ = tune_share(mus, lit)
     d[13] = song
     d[14] = share
     d[15] = 0xff                                # (no picture)
@@ -2466,7 +2593,7 @@ def music_stage(mus, avoid, song):
     d[28] = 0                                   # (no ending: it hands over)
     return dict(addr=org, data=d, end=org + len(d), claim=labs['modend'], init=labs['init'],
                 frame=labs['frame'], stop=labs['stop'], claims=[(org, labs['modend'])], share=share,
-                hand=labs['hnseq'] - org)
+                hand=labs['hnseq'] - org, jitter=d[12])
 
 
 def place_show(mlen, music, pic, prog, sprites=0):

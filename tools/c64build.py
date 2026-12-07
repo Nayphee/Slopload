@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Build SlopLoad 64, the C64 mastering tool (c64/slopload64.asm), the
-TAP writer (c64/tapwriter.asm) and PETSCII-LM (c64/petsciilm.asm: a .pet
-screen to a PETSCII-Load module, with c64/petlm.asm made here from
-build/modules/petscii.lm), onto one disk.
+"""Build SlopLoad 64, the C64 mastering tool (c64/slopload64.asm), and
+the other C64 programs (the TAP writer and reader, DECK-CHECK,
+PETSCII-LM, PETSCII-ED, PAGES-LM, PICTURE-LM, SID-SLM, PRG-LM, NOTES),
+and their disks.
 
     python3 tools/c64build.py         (after tools/build.py)
 
 Writes c64/payload.asm (the loader parts and the show module it writes
-to tape, and per-speed tables from tools/c64model.py), assembles
-the tool to build/slopload64.prg, and puts it on build/slopload64.d64
-(and .d81) with c1541.
+to tape, and per-speed tables from tools/c64model.py), assembles the
+programs to build/, and with c1541 makes three 1541 disks by what is on
+them: the tools (build/slopload64-tools.d64: every program), the
+documents (build/slopload64-docs.d64: NOTES and its chapters) and the
+assets (build/slopload64-assets.d64: the demo modules, screens,
+picture, tunes and sources the tools work on); and build/slopload64.d81,
+a 1581 disk with all three.
 """
 import os
 import functools
@@ -28,11 +32,21 @@ import c64words as W  # noqa: E402
 BUILD = os.path.join(ROOT, 'build')
 C64 = os.path.join(ROOT, 'c64')
 C1541 = os.environ.get('VICE_C1541', os.path.expanduser('~/Documents/vice-3.10/build-headless/src/c1541'))
-# not on the 1541's first disk (it is full: every module carries its
-# relocations), so on its B side and the 1581's disk: LMGUIDE.md's
-# module. (Chute-Load: the C side, below)
-D81_ONLY = [(os.path.join(BUILD, 'modules', 'hello.lm'), 'hello-load.lm')]
-# the demo files on SlopLoad 64's disk: (source, name on the disk)
+# The C64's disks, by what is on them: the tools (every program), the
+# documents (NOTES and the chapters it reads) and the assets (what the
+# tools work on: modules, screens, a picture, tunes, sources), a 1541
+# disk each; and the 1581's, with all three on it.
+TOOLS_DISK, DOCS_DISK, ASSETS_DISK, ALL_DISK = ('slopload64-tools.d64', 'slopload64-docs.d64',
+                                                'slopload64-assets.d64', 'slopload64.d81')
+# the programs on the tools disk: (file in build/, name on the disk), SlopLoad 64 first
+TOOLS = [('slopload64.prg', 'slopload64'), ('tapwriter.prg', 'tapwriter'), ('tapreader.prg', 'tapreader'),
+         ('deck-check.prg', 'deck-check'), ('petscii-lm.prg', 'petscii-lm'), ('petscii-ed.prg', 'petscii-ed'),
+         ('pages-lm.prg', 'pages-lm'), ('picture-lm.prg', 'picture-lm'), ('sid-slm.prg', 'sid-slm'),
+         ('prg-lm.prg', 'prg-lm')]
+# LMGUIDE.md's module (an asset, as the demos below)
+HELLO = [(os.path.join(BUILD, 'modules', 'hello.lm'), 'hello-load.lm')]
+# the demo files the tests' work disk has beside SlopLoad 64 (work_disk: what one 1541 disk
+# held of them before the tools and the assets had a disk each): (source, name on the disk)
 DEMOS = [(os.path.join(BUILD, 'modules', 'flappy.lm'), 'flappy-load.lm'),
          (os.path.join(BUILD, 'modules', 'crossy.lm'), 'crossy-load.lm'),
          (os.path.join(BUILD, 'modules', 'squeeze.lm'), 'squeeze-load.lm'),
@@ -55,6 +69,56 @@ DEMOS = [(os.path.join(BUILD, 'modules', 'flappy.lm'), 'flappy-load.lm'),
 # the demo tunes for SlopLoad 64 (.slm, made here: they can move) and for
 # SID-SLM to try (.sid); OZ GOLD's medley both ways too
 DEMO_SLM = ('slopload', 'enigma', 'ozgold')
+
+
+def assets():
+    """the assets disk's files, (source, name on the disk): the demo
+    modules (the games, the mixing desk, the screens' and the pages'),
+    PETSCII screens, pages as a text file, the picture and its loading
+    sprite, the tunes ready and as .sid files, and the two sources
+    LMGUIDE.md goes through. main() makes the ones that are generated
+    (build/assets/)"""
+    adir = os.path.join(BUILD, 'assets')
+    mod = lambda g: os.path.join(BUILD, 'modules', g + '.lm')
+    lm = [n for n in DEMOS if n[1].endswith('.lm')]
+    rest = [n for n in DEMOS if not n[1].endswith('.lm')]
+    return (lm[:5] + [(mod('chute'), 'chute-load.lm'), (mod('mix'), 'mix-load.lm')] + lm[5:] + HELLO
+            + [(os.path.join(adir, 'pages.lm'), 'pages.lm'), (os.path.join(adir, 'pages.seq'), 'pages.seq,s')]
+            + rest + [(os.path.join(adir, 'least.s'), 'least.s,s'), (os.path.join(adir, 'hello.s'), 'hello.s,s')])
+
+
+def work_disk(path, kind='d64'):
+    """a disk for the tests to work on: SlopLoad 64, the TAP writer,
+    PETSCII-LM, SID-SLM, PICTURE-LM and PETSCII-ED with the demo files
+    (DEMOS) beside them, 650 of a 1541 disk's 664 blocks. Not one of the
+    disks made here: on those the tools and the assets are apart. A test
+    takes off what it doesn't use and puts its own files on"""
+    if os.path.exists(path):
+        os.remove(path)
+    cmd = [C1541, '-format', f'slopload {version()},sl', kind, path]
+    for f, name in [t for t in TOOLS if t[1] in ('slopload64', 'tapwriter')] + \
+            [t for n in ('petscii-lm', 'sid-slm', 'picture-lm', 'petscii-ed') for t in TOOLS if t[1] == n]:
+        cmd += ['-write', os.path.join(BUILD, f), name]
+    for src, name in DEMOS:
+        cmd += ['-write', src, name]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return path
+
+
+def write_disk(path, kind, title, files, room=None):
+    """a disk image with files, (source, name on the disk) in order;
+    room: the blocks a disk of this kind has (refused when they won't
+    fit). Returns the blocks used"""
+    blocks = sum(-(-os.path.getsize(src) // 254) for src, _ in files)
+    if room is not None and blocks > room:
+        raise SystemExit(f"{os.path.basename(path)}: {blocks} blocks, {room} on the disk")
+    if os.path.exists(path):
+        os.remove(path)
+    cmd = [C1541, '-format', title, kind, path]
+    for src, name in files:
+        cmd += ['-write', src, name]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return blocks
 
 
 def demo_slm():
@@ -449,7 +513,7 @@ def main():
     tw = os.path.join(BUILD, 'tapwriter.prg')
     open(tw, 'wb').write(bytes([1, 8]) + bytes(data))
     print(f"tapwriter   ${org:04X}-${org + len(data) - 1:04X}  {len(data)} bytes; buffers to ${labs['bssend']:04X}")
-    # the TAP reader (a cassette to a .tap, with an REU): on the C side
+    # the TAP reader (a cassette to a .tap, with an REU)
     open(os.path.join(C64, 'tapreadhd.asm'), 'w').write(
         "; generated by tools/c64build.py - do not edit\n; the top lines: the release\n"
         + head_line('tap reader', 'a cassette to a .tap file', 30) + "\n")
@@ -612,7 +676,7 @@ def main():
     bas = bastok.tokenise(open(os.path.join(C64, 'prglm.bas')).read())
     pb = os.path.join(BUILD, 'prg-lm.prg')
     open(pb, 'wb').write(bas)
-    print(f"prg-lm      BASIC, {len(bas) - 2} bytes ({-(-len(bas) // 254)} blocks: on the B side)")
+    print(f"prg-lm      BASIC, {len(bas) - 2} bytes ({-(-len(bas) // 254)} blocks)")
     # PAGES-LM (pages to read while a program loads: text files and screens made into a module)
     open(os.path.join(C64, 'pageshd.asm'), 'w').write(
         "; generated by tools/c64build.py - do not edit\n; the top lines: the release\n"
@@ -626,78 +690,57 @@ def main():
     print(f"pages-lm    ${org:04X}-${org + len(data) - 1:04X}  {len(data)} bytes; its buffers ${labs['mbuf']:04X}-"
           f"${labs['pbend'] - 1:04X}")
     # DECK-CHECK (which speed a deck can take, found on the C64: tools/deckgen.py makes it, its
-    # tables from tools/deckmodel.py). 43 blocks: on the B side, the A side has 20 free
+    # tables from tools/deckmodel.py)
     import deckgen
     dk, _ = deckgen.build()
-    # the B side: NOTES and its chapters (the documents as the C64 reads them), PRG-LM, the demo
-    # module and the two sources LMGUIDE.md goes through, spelt for an assembler on the C64 and
-    # written as the text files it reads. A 1541 disk of its own, and on the .d81 as well
+    # the documents: NOTES and its chapters (the documents as the C64 reads them: tools/c64docs.py)
     import c64docs
     import tmpsrc
-    bdir = os.path.join(BUILD, 'bside')
-    os.makedirs(bdir, exist_ok=True)
-    for old in os.listdir(bdir):
-        os.remove(os.path.join(bdir, old))
+    ddir, adir = os.path.join(BUILD, 'docs'), os.path.join(BUILD, 'assets')
+    for d in (ddir, adir):
+        os.makedirs(d, exist_ok=True)
+        for old in os.listdir(d):
+            os.remove(os.path.join(d, old))
     chapters, index = c64docs.chapters()
+    DOCS = [(pn, 'notes')]
+    for name, data in [('notes.idx', index)] + [(c['file'], c['data']) for c in chapters]:
+        open(os.path.join(ddir, name), 'wb').write(data)
+        DOCS.append((os.path.join(ddir, name), name + ',s'))
+    # the assets that are made here: the two sources LMGUIDE.md goes through, spelt for an
+    # assembler on the C64 and written as the text files it reads; a text file of pages to try
+    # (modules/petscii/pages.txt, as a C64 text file) and the module PAGES-LM makes of it
+    import petscii as P
     least = c64docs.listing(open(os.path.join(ROOT, 'LMGUIDE.md')).read(), 'least.asm')
     hello = open(os.path.join(ROOT, 'modules', 'hello', 'hello.asm')).read()
-    texts = [('least.s', tmpsrc.seq(tmpsrc.respell(least))), ('hello.s', tmpsrc.seq(tmpsrc.respell(hello))),
-             ('notes.idx', index)] + [(c['file'], c['data']) for c in chapters]
-    SIDE_B = [(pn, 'notes'), (pb, 'prg-lm')] + D81_ONLY
-    for name, data in texts:
-        open(os.path.join(bdir, name), 'wb').write(data)
-        SIDE_B.append((os.path.join(bdir, name), name + ',s'))
-    blocks = sum(-(-os.path.getsize(src) // 254) for src, _ in SIDE_B)
-    if blocks > 664:
-        raise SystemExit(f"the B side: {blocks} blocks, 664 on a 1541 disk")
-    print(f"the B side  {len(chapters)} chapters of notes ({sum(len(c['data']) for c in chapters)} bytes), least.s,"
-          f" hello.s, notes, prg-lm, {', '.join(n for _, n in D81_ONLY)}: {blocks} of 664 blocks")
-    path = os.path.join(BUILD, 'slopload64-b.d64')
-    if os.path.exists(path):
-        os.remove(path)
-    cmd = [C1541, '-format', 'slopload side b,sb', 'd64', path]
-    for src, name in SIDE_B:
-        cmd += ['-write', src, name]
-    subprocess.run(cmd, check=True, capture_output=True)
-    # the C side (a second disk's first side): what the first two have no room for. PAGES-LM with
-    # the module it builds on, a text file of pages to try (modules/petscii/pages.txt, as a C64
-    # text file) and the module that makes; Chute-Load
-    import petscii as P
-    cdir = os.path.join(BUILD, 'cside')
-    os.makedirs(cdir, exist_ok=True)
+    open(os.path.join(adir, 'least.s'), 'wb').write(tmpsrc.seq(tmpsrc.respell(least)))
+    open(os.path.join(adir, 'hello.s'), 'wb').write(tmpsrc.seq(tmpsrc.respell(hello)))
     pages = P.read_all(os.path.join(ROOT, 'modules', 'petscii', 'pages.txt'))
-    open(os.path.join(cdir, 'pages.seq'), 'wb').write(P.to_seq(pages))
+    open(os.path.join(adir, 'pages.seq'), 'wb').write(P.to_seq(pages))
     parts = P.module(pages[0], counter=(0, 36), pages=pages[1:])
-    open(os.path.join(cdir, 'pages.lm'), 'wb').write(P.lm_bytes(parts, P.relocs(parts)))
-    SIDE_C = [(pg, 'pages-lm'), (tr, 'tapreader'), (dk, 'deck-check'),
-              (os.path.join(BUILD, 'modules', 'petscii.lm'), 'petscii.lm'),
-              (os.path.join(cdir, 'pages.seq'), 'pages.seq,s'), (os.path.join(cdir, 'pages.lm'), 'pages.lm'),
-              (os.path.join(BUILD, 'modules', 'chute.lm'), 'chute-load.lm'),
-              (os.path.join(BUILD, 'modules', 'mix.lm'), 'mix-load.lm')]
-    blocks = sum(-(-os.path.getsize(src) // 254) for src, _ in SIDE_C)
-    print(f"the C side  {', '.join(n.split(',')[0] for _, n in SIDE_C)}: {blocks} of 664 blocks")
-    path = os.path.join(BUILD, 'slopload64-c.d64')
-    if os.path.exists(path):
-        os.remove(path)
-    cmd = [C1541, '-format', 'slopload side c,sc', 'd64', path]
-    for src, name in SIDE_C:
-        cmd += ['-write', src, name]
-    subprocess.run(cmd, check=True, capture_output=True)
+    open(os.path.join(adir, 'pages.lm'), 'wb').write(P.lm_bytes(parts, P.relocs(parts)))
     demo_slm()
-    for img, kind in (('slopload64.d64', 'd64'), ('slopload64.d81', 'd81')):
-        path = os.path.join(BUILD, img)
-        if os.path.exists(path):
-            os.remove(path)
-        cmd = [C1541, '-format', f'slopload {version()},sl', kind, path, '-write', prg, 'slopload64', '-write', tw, 'tapwriter',
-               '-write', pl, 'petscii-lm', '-write', ss, 'sid-slm', '-write', pm, 'picture-lm',
-               '-write', pe, 'petscii-ed']
-        more = SIDE_B + [x for x in SIDE_C if x[1] not in [n for _, n in DEMOS]]   # (the .d81: all three sides)
-        for src, name in DEMOS + (more if kind == 'd81' else []):
-            cmd += ['-write', src, name]
-        subprocess.run(cmd, check=True, capture_output=True)
-    print("  build/slopload64.d64, build/slopload64.d81 (with tapwriter, petscii-lm, sid-slm, picture-lm, petscii-ed, "
-          + ', '.join(n for _, n in DEMOS) + "; the .d81 the B and C sides too), build/slopload64-b.d64,"
-          " build/slopload64-c.d64")
+    tools = [(os.path.join(BUILD, f), n) for f, n in TOOLS]
+    ASSETS = assets()
+    v = version()
+    bt = write_disk(os.path.join(BUILD, TOOLS_DISK), 'd64', f'slopload {v},sl', tools, 664)
+    bd = write_disk(os.path.join(BUILD, DOCS_DISK), 'd64', 'slopload docs,sd', DOCS, 664)
+    ba = write_disk(os.path.join(BUILD, ASSETS_DISK), 'd64', 'slopload assets,sa', ASSETS, 664)
+    write_disk(os.path.join(BUILD, ALL_DISK), 'd81', f'slopload {v},sl', tools + ASSETS + DOCS, 3160)
+    for gone in ('slopload64.d64', 'slopload64-b.d64', 'slopload64-c.d64'):     # (the disks as they were to
+        if os.path.exists(os.path.join(BUILD, gone)):                          # 0.20.0: by side, not by kind)
+            os.remove(os.path.join(BUILD, gone))
+    for gone in ('bside', 'cside'):
+        d = os.path.join(BUILD, gone)
+        if os.path.isdir(d):
+            for old in os.listdir(d):
+                os.remove(os.path.join(d, old))
+            os.rmdir(d)
+    print(f"the tools disk      build/{TOOLS_DISK}: {', '.join(n for _, n in TOOLS)}: {bt} of 664 blocks")
+    print(f"the documents disk  build/{DOCS_DISK}: notes and {len(chapters)} chapters"
+          f" ({sum(len(c['data']) for c in chapters)} bytes): {bd} of 664 blocks")
+    print(f"the assets disk     build/{ASSETS_DISK}: {', '.join(n.split(',')[0] for _, n in ASSETS)}: {ba} of 664"
+          " blocks")
+    print(f"the 1581 disk       build/{ALL_DISK}: all three: {bt + ba + bd} of 3160 blocks")
 
 
 if __name__ == '__main__':

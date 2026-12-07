@@ -18,7 +18,7 @@ another assembler"):
   - _ as C= and @ (PETSCII $A4)
 
 tools/c64build.py puts LMGUIDE.md's least module and Hello-Load on
-SlopLoad 64's B side this way (least.s, hello.s); tests/tmproute.py has
+SlopLoad 64's assets disk this way (least.s, hello.s); tests/tmproute.py has
 Turbo Macro Pro assemble them, to the bytes tools/asm6502.py makes.
 """
 import re

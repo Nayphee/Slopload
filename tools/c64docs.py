@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """c64docs.py - the suite's instructions as text files a C64 reads: the
-chapters NOTES shows (c64/notes.asm), on SlopLoad 64's B side.
+chapters NOTES shows (c64/notes.asm), on SlopLoad 64's documents disk.
 
     c64docs.py [OUTDIR]         the chapters listed; with OUTDIR, written
                                 there (notes.idx, notes.01 ...)

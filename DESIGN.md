@@ -1205,7 +1205,8 @@ have to break the documents into SEQ files."
   goes through as text files spelt for Turbo Macro Pro (`least.s`,
   `hello.s`: `tools/tmpsrc.py`, the respelling `tests/tmproute.py` had
   Turbo Macro Pro assemble to the build's bytes). 578 of the side's 664
-  blocks. The .d81 has both sides. The A side is as it was.
+  blocks. The .d81 has both sides. The A side is as it was. (From
+  0.21.0 the disks are by what is on them, not by side: section 18.)
 - **Which documents.** The side holds about 160 KB and the documents
   are 460 KB, so: the manual's C64 part (SlopLoad 64 and every tool on
   the disks, and "Tape errors"), LMGUIDE.md and LMFORMAT.md, 121 KB as
@@ -1382,7 +1383,8 @@ What was built needs nothing from the tune:
   from the B side to leave the notes room to grow. They grew: with 5
   blocks left DECK-CHECK moved to the C side as well (0.20.0), and the B
   side is the notes and what a module's writer needs. The .d81 has all
-  three.
+  three. (From 0.21.0 the three are a tools disk, a documents disk and
+  an assets disk: section 18.)
 
 ### The time still to load
 
@@ -2145,4 +2147,139 @@ tapes than others: for a day it looked like the emulated C128's doing,
 until a trace of the loop's rare paths showed the edge that had come
 exactly as the clock turned. Every pulse now comes out within one byte
 of the tape's, on VICE's C64 and its C128, two in three or more exact.
+
+
+## 17. The screen on in the loader's own parts: `-screenon`
+
+The request: the screen on when the loading lines first appear, a black
+screen in a black border, the lines in that border; then the module.
+Three facts shaped it.
+
+- **A shown screen delays tape edges.** On every eighth line of the
+  picture the VIC holds the CPU for 40 to 43 cycles (a bad line), and an
+  edge that comes just then is seen that much late: the pulse before it
+  reads long and the one after short. That is why the loader's own parts
+  have the screen off. With it on they need what a module's parts get:
+  the measured worst is 46 cycles for the core's interrupt under its
+  idle loop and 49 for stage 1's polled reading (its wait loop is 7
+  cycles round), on PAL, NTSC and the C128 alike, so the tool allows 48
+  and 52. At speed 0 the pulses are then at the longest the pilot
+  window takes (h 124), and stage 1's part has ±72 left for the deck.
+- **No bytes to spare where the code would go.** Stage 1's header part
+  fills the tape header's 171 bytes; the effects core fills its 1,024.
+  And SlopLoad 64 makes its cores from the one it carries by changing
+  bytes in place, so a core that grew would move everything it knows.
+  So the loader's code is not changed at all. Black costs nothing: with
+  the extended colour and bitmap bits both set the VIC shows black
+  whatever is in memory, so `$D011` = `$7B` in place of `$0B` is the
+  whole of it for stage 1 and the core's final phase, two bytes the tool
+  changes on the tape it makes. A tape made without the option is the
+  same as before, to the byte (25 kinds of tape mastered before and
+  after: identical).
+- **A module is promised the screen off at its init.** So something has
+  to switch it off, and that is new code: `src/scron.asm`, assembled
+  for each tape and loaded with the module into the two places that are
+  free from the core's start to the program's ($0334-$0377, where stage
+  1 ran, and $02A7 up to stage 1's low part), reached through the three
+  vectors the tool already sets (the core's init, frame and stop, or
+  the hand-over's with the music first).
+
+What that code has to get right, each found by `tests/screenon.py`
+looking at every frame:
+
+- **Off at the bottom of a frame only.** Switched off in mid-picture,
+  the rest of that frame is drawn in the ordinary text mode: the
+  background colour, and to the end of the row whatever the screen
+  memory holds (the core's own code). It waits for line 251.
+- **The lines stop over an init, where they go on through the module.**
+  A screen that is off shows the border all over; the lines would cross
+  the whole picture for the init's frames. The core already stops them
+  and blacks the border when they don't go on; with `-showstripes` the
+  code does the same, and `-cycle`'s step too.
+- **They come back only when a screen is up.** Back straight after the
+  init, they crossed the picture for the frame before the module's
+  first. Back with the black screen put up again for that frame, a
+  module that scrolls (38 columns, set at its status split before its
+  own screen is on) narrowed the black window's foot for one frame. So
+  the module's first frame goes through the code once, and the lines
+  come back after it. A tune alone never turns the screen on: there the
+  black screen goes up again after its init, then the lines.
+- **40 columns again at the end.** After a module that scrolled, the
+  final phase's black window was 16 pixels narrower than the start's.
+  The stop goes through the code: the screen off at the frame's bottom
+  (the module's last picture whole), then `$D016` = `$C8`: in
+  mid-picture that store can keep the border shut for a line.
+
+Looked at and left: the border open with no bad lines at all (the
+screen switched on only between lines 49 and 51 of each frame, off
+again before line 48: no bad line ever starts, and the black window
+still opens). It would keep the full speed. But that is a 189-cycle
+slot every frame, the core's interrupt can hold the foreground for 300
+cycles and more when a block's header comes in, and a missed slot is a
+frame with the lines across the window; a raster interrupt to do it
+would delay edges as much as the bad lines it saves.
+
+The test's own fault, found in the full run before 0.21.0: it lined
+its record of edges up with the tape by the rule it finds the tape's
+sync pulse with (a pulse over 2.2 times the one before, the three
+before that alike). In a record, a bad line that holds one of the
+pilot's last edges 30 cycles or more makes two intervals unlike enough
+to fail that; the next place in the data that passes was taken (22
+pulses on, in the core at speed 13) and every interval after was
+compared with the wrong pulse: "a timing error of 615 cycles" on a
+tape that loaded, once in 15 cases. Shown by delaying one edge in a
+kept record: the same count and the same 615. The record is now
+matched to the tape's own pulses round the sync (three before, eight
+after, each to a third of the step from pilot to sync); an edge 120
+cycles late in the data is still reported as one.
+
+The tune's own screen (off, one colour that lightens as the tape
+loads) is left as it is, at its own speed; with `-showstripes` the
+border is the lines', so the screen stays on and black through it.
+SlopLoad 64 doesn't have the option: 24 bytes are left in it.
+
+## 18. The C64's disks by what is on them
+
+The three 1541 disks had grown a side at a time, each new thing going
+where there was room: SlopLoad 64 with half the demos on the first,
+the notes with PRG-LM and a module's sources on the second, PAGES-LM,
+DECK-CHECK, the TAP reader and two more demos on the third. The user,
+2026-12-07: "organise all the slushload tools onto a disk and all the
+documents onto a disk. Then keep all the assets on their own disk",
+"for the C64 build that is".
+
+- **The tools** (`build/slopload64-tools.d64`): every program, SlopLoad
+  64 first so that `LOAD"*",8` gets it. 429 of 664 blocks.
+- **The documents** (`build/slopload64-docs.d64`): NOTES and the
+  chapters it reads. NOTES is a program, but it is the documents'
+  reader and reads them from the disk it came from, so it goes with
+  them and the disk is whole on its own. 555 blocks, 109 left for the
+  notes to grow.
+- **The assets** (`build/slopload64-assets.d64`): what the tools work
+  on. The modules, the PETSCII screens, the pages' text file, the
+  picture and its sprite, the tunes both ways, and the two sources the
+  guide goes through (`least.s`, `hello.s`): text an assembler reads,
+  so assets, not documents. 456 blocks.
+- **The 1581's disk** has all three, as it had the three sides.
+- **With one drive** the disks are changed as files are asked for. That
+  works because a program, once running, opens only the files it is
+  told to (NOTES its own chapters), and SlopLoad 64 keeps the module
+  and the tune in memory from the moment they are chosen. The test for
+  it uses the disks as made, the tools in drive 8 and the assets in a
+  drive of their own, and takes the assets' drive away before the tape
+  is written: the tape comes out the same. A chain's second module is
+  read as the tape is written, as the program is, so that one needs
+  its disk still.
+- **The tests' own disk is as it was.** The C64 tests copied "the
+  first disk", stripped what they didn't use and added their files.
+  They now ask the build for a work disk (`work_disk`): SlopLoad 64 and
+  five tools with the old demos beside them, the first disk of 0.20.0
+  to the byte (made with that version's name on it, the two compared
+  equal). So nothing they test has moved; what is new is
+  tested by itself: `tests/diskcheck.py` holds each disk to its list
+  and each file to its source, and five cases run SlopLoad 64 from the
+  disks as made.
+- **The old file names are gone**, not kept as copies: a script or a
+  habit that still asks for `slopload64.d64` gets "no such file", not a
+  disk with half of what it expects.
 

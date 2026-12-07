@@ -90,8 +90,8 @@ s1      sei
         sta $dd0d
         lda #$81                ; but cia2's timer a: its first underflow
         sta $dd0d               ; holds the nmi line low (RESTORE locked out)
-        lda #$0b
-        sta $d011               ; screen off: no bad lines, no jitter
+s1scr   lda #$0b                ; screen off: no bad lines, no jitter (slopload.py
+        sta $d011               ; -screenon: $7b, on and black, the lines in the border)
 s1bc    lda #0                  ; the border (slopload.py: a flat border's colour)
         sta $d020
         lda #0
