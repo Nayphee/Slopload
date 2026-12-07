@@ -1,6 +1,6 @@
 ; ------------------------------------------------------------
 ; notes.asm  -  NOTES: the suite's instructions read on the C64, a
-; chapter at a time, from the text files on SlopLoad 64's B side
+; chapter at a time, from the text files on the documents disk
 ;
 ; LOAD"NOTES",8 and RUN. It reads the list of chapters (notes.idx, a
 ; SEQ file: tools/c64docs.py makes it and the chapters from the

@@ -199,7 +199,7 @@ lmmain
 lmscr = $c100                  ; (1000: to $c4e7; msgbuf at $c000)
 
 ; the top lines: the release
-tx_head text "       ",159,"*** ",5,"petscii-lm 0.20.0",159," ***",13,151,"  a petscii screen to a loader module",30,0
+tx_head text "       ",159,"*** ",5,"petscii-lm 0.21.0",159," ***",13,151,"  a petscii screen to a loader module",30,0
 
 ; its relocations: the main part's (MODULES.md, "A module that moves")
 lmreln = 219

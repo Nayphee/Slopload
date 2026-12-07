@@ -7,7 +7,7 @@
 ; LOAD"PAGES-LM",8 and RUN. A menu, each setting on a line of its own
 ; and changed by its number at any time:
 ;   1 module    a PETSCII screen's module to build on (PETSCII-LOAD's:
-;               PETSCII.LM on SlopLoad 64's disk, or one PETSCII-LM
+;               PETSCII.LM on the assets disk, or one PETSCII-LM
 ;               made): its code is used, its own screen and message
 ;               are not
 ;   2 pages     a file of pages, added after those there are: a
