@@ -20,7 +20,7 @@ Many programs on one cassette: see [Tape sides](#tape-sides-many-programs-on-a-c
 
 ## Quick start
 
-From a release (`slopload-0.19.1.zip`, or the latest: unpack it anywhere) everything is
+From the release candidate (`slopload-1.0-rc1.zip`, unpacked anywhere) everything is
 built already: go straight to mastering. You need Python 3.8 or later;
 MP3 output also needs GStreamer (`gst-launch-1.0`). The C64 side is on
 three 1541 disks, `build/slopload64-tools.d64`, `-docs.d64` and
@@ -41,6 +41,10 @@ python3 tools/slopload.py mygame.prg mygame.tap -filename "MY GAME"
 ```
 Masters a tape: `LOAD` (or SHIFT+RUN/STOP) loads it, the screen off and
 the border striped (the fastest way), and the program runs.
+
+The PC tool replaces an existing tape file only after the new file passes
+its checks. With `-tapeside` this applies to each side separately. For
+`-calibrate`, choose a filename ending in `.tap`, `.wav` or `.mp3`.
 
 The tool has no modules or tunes of its own: a module (a game to play
 while it loads, a loading screen) is a `.lm` file and a tune a `.sid`
@@ -357,7 +361,7 @@ part that falls in the module's memory) loads after it.
 | `-rate N` | 44100 | sample rate of a .wav or .mp3 |
 | `-bitrate N` | 320 | MP3 bitrate (kbit/s, constant) |
 | `-invert` | | the sound's polarity swapped |
-| `-info FILE` | | decode a SlopLoad .tap, .wav or .mp3 and list its blocks |
+| `-info FILE` | | decode a SlopLoad .tap, .wav or .mp3 and list each program with its own blocks |
 | `-version` | | which SlopLoad this is |
 
 ### What shows while loading
@@ -930,8 +934,9 @@ python3 tools/slopload.py game.prg game.tap -also code.prg,data.prg -module buil
 ```
 
 Each file goes where its own load address says, as if it had been
-loaded on its own; the files may be anywhere from $0801 to $FFF9, under
-the ROMs and the I/O too, and must not share memory. The first file is
+loaded on its own. Files may use $0801 to $FFF9, including RAM under
+the ROMs and the I/O, and must not share memory. A file may start at
+$0800 if its first data byte is zero. The first file is
 the one that starts: RUN, or `-start ADDR`. What a file of the game used
 to load itself, it now finds in memory, so take its own LOADs out of the
 first file. Parts that fall in the module's memory load after it, as
@@ -988,7 +993,7 @@ down all the while.
   game's on that timer, carries on after a load. A game with its own use
   of the other timers sets them up again.
 - **Where things may be:** the loader anywhere the program's files
-  aren't, outside the loader's own memory ($0000-$07FF) and the I/O
+  aren't, outside $0000-$0800, the vectors at $FFFA-$FFFF and the I/O
   ($D000-$DFFF). If the game switches ROMs in over it, it must switch
   them out before the call. A level anywhere from $0200 up but under the
   I/O, and not over the level loader; under the BASIC ROM and the KERNAL
@@ -1011,6 +1016,9 @@ has a small game that uses it.
 
 - **The program:** one file, $0801-$FFF9 for a BASIC-started one: 250
   disk blocks. With `-start ADDR` it can sit anywhere in $0800-$FFF9.
+  BASIC initialisation clears $0800 even with a direct jump. A file
+  starting there must have a zero as its first data byte. This also
+  applies to files added with `-also`.
   The loader keeps $0000-$07FF and $FFFA-$FFFF. Whatever falls in the
   memory of what shows while loading (the module, the picture, the music)
   loads after that stops, with the screen off: it still loads, just not
@@ -1390,7 +1398,7 @@ LOAD"SLOPLOAD64",8
 RUN
 ```
 
-SlopLoad 64 shows its menu: `*** SLOPLOAD 0.19.1 ***` (the release) at the top, the machine
+SlopLoad 64 shows its menu: `*** SLOPLOAD 1.0-RC1 ***` (the release) at the top, the machine
 it found under it in grey (`C64 PAL`; `SUPERCPU NTSC, 15616 KB SUPERRAM`;
 `C128 PAL (2 MHZ), 512 KB REU` ...), then lines 1-9, one setting
 each, and a module's options on the next row when they don't fit on its
@@ -1797,7 +1805,7 @@ LOAD"PETSCII-LM",8
 RUN
 ```
 
-PETSCII-LM shows a menu, as SlopLoad 64 does: `*** PETSCII-LM 0.19.1
+PETSCII-LM shows a menu, as SlopLoad 64 does: `*** PETSCII-LM 1.0-RC1
 ***` (the release) at the top, then lines 1-8, one setting each. Press a
 line's number to change it, as often as you like and in any order: the
 screen clears and its name appears in a light blue bar at the top, with
@@ -1864,7 +1872,7 @@ LOAD"PETSCII-ED",8
 RUN
 ```
 
-Its menu, as the other tools': `*** PETSCII-ED 0.19.1 ***` at the top,
+Its menu, as the other tools': `*** PETSCII-ED 1.0-RC1 ***` at the top,
 lines 1-5, then the keys, and the editor's keys under them.
 
 | line | | |
@@ -2308,8 +2316,10 @@ that choose what is tested.
 | `tests/petsciifont.py` | PETSCII-Load in a font of its own on the PC (a few seconds): the modules `tools/petscii.py` makes for screens in a test font (each character different), every cell, the message, the space and the counter's digits showing the file's characters through the cut-down font, at $B800 or $B000 as it holds 128 or more; the C64's own set unchanged; a short `.64c` and broken `.petmate` fonts refused |
 | `tests/memdiff.py file.tap file.prg` | compare memory with the .prg when the loader exits |
 | `tests/channeltest.py ...` | load through a modelled deck (wow, flutter, peak shift) or through sound (`--audio wav\|mp3:192`, `--lowpass`, `--highpass`) |
-| `tests/suite.py [--jobs N] [--only NAME ...]` | all the load cases in parallel (PAL, NTSC, C128, decks, CD, MP3, a dull head below speed 0, the slowest speed on a slow deck and NTSC, a tape stopped or damaged while a game runs, the modules' own checks, the tool's options, the interrupt's cycle counts, SlopLoad 64's disk line and the C64 tools' way out, the loading sprites' pointers under a 63 KB program, the border's colour during a tape error, the tests' own clock, the screen on in the loader's own parts, what is on each of the C64's disks): 438 cases |
-| `tests/sidcut.py [--quick]` | `tools/sidstrip.py -cut` on HVSC tunes: The Last Ninja song 5 (cut as its init leaves it, 3,808 bytes) and song 11 (the first cut fits), Golden Axe song 3, Mono song 1 (8 KB to 1.6 KB), Parsec song 3 (a copy loop up to the page past the end) and Hades Nebula song 2 (an address made by adding pages) cut, each `.slm` read back, played from the file and moved, against the whole tune (the same SID writes for 3,000 play calls); Fox Fights Back song 1 refused (it reads its own code as data); then Mono's cut song mastered beside Crossy-Load and loaded. In the suite |
+| `tests/suite.py [--jobs N] [--only NAME ...]` | all the load cases in parallel (PAL, NTSC, C128, decks, CD, MP3, a dull head below speed 0, the slowest speed on a slow deck and NTSC, a tape stopped or damaged while a game runs, the modules' own checks, the tool's options, the interrupt's cycle counts, SlopLoad 64's disk line and the C64 tools' way out, the loading sprites' pointers under a 63 KB program, the border's colour during a tape error, the tests' own clock, the screen on in the loader's own parts, what is on each of the C64's disks). Both suites report each missing GAMEBASE or HVSC tune as a `SKIP` for the affected case and name the file in its log. Skips, including cases that exit with status 77, count separately from passes and failures. |
+| `tests/sidcut.py [--quick]` | `tools/sidstrip.py -cut` on HVSC tunes: The Last Ninja song 5 (cut as its init leaves it, 3,808 bytes) and song 11 (the first cut fits), Golden Axe song 3, Mono song 1 (8 KB to 1.6 KB), Parsec song 3 (a copy loop up to the page past the end) and Hades Nebula song 2 (an address made by adding pages) cut, each `.slm` read back, played from the file and moved, against the whole tune (the same SID writes for 3,000 play calls); Fox Fights Back song 1 refused (it reads its own code as data); then Mono's cut song mastered beside Crossy-Load and loaded. A missing tune skips the case with exit status 77. In the suite |
+| `tests/skipcheck.py` | Checks all 40 music cases with missing assets, partial collections and skip totals alongside passes or failures in both suites. In the suite as `sid-cut-report` |
+| `tests/mastercheck.py` | PC mastering without VICE. Checks the $0800 boundary, failed writes, calibration filenames, TAP validation and multi-program listings. In the suite |
 | `tests/options.py` | the PC tool's options without VICE (a few seconds): those a run would ignore refused with their reason (a picture with another show, PETSCII options without a screen, a module on a tape side, sound options for a `.tap`, a PRG tune's `-init`... with a `.sid` or a wrong value, one twice a frame beside a module...), and the usual ones still mastering (a PRG tune with the defaults and with every option) |
 | `tests/inlaycheck.py [--keep DIR] [--dpi N]` | `tools/inlay.py`, with no emulator (20 seconds): a tape side pair and a tape of one program made here, then inlays of them. The card's flap, spine, front and height to within a dot; its colour over the card and its bleed and no further; crop and fold marks; the inside the outside's mirror. Each side's list against what `slopload.py -tapeside` printed as it made the side (names, starts and loading times), and a single tape against `-info`. Every piece of text in SlopLoad's font against letters the test draws itself, dot for dot, turned on the spine and the flap. All 64,000 pixels of the cover against the Koala file decoded by the test. The PDF's pages the paper's size with each picture at its real size, and drawn by Ghostscript dot for dot the .png files (pdftoppm's the same, smoothed), where they are installed. The counter's estimate through its reading. Twenty-three refusals |
 | `tests/retrytest.py [--module none\|flappy\|crossy\|petscii] [--stage1] [--speed N] [--stripes STYLE] [--border N] [--expect N,E]` | a damaged block in the program (not the module's own: found by its load address), then a "rewind": the error flagged while the module runs, and the load finished. `--expect`: the border's colour as the error is flagged and a block after it cleared (N, or `any`), and while it is flagged (E: red, or pink where the border is red: `--stripes 2`, or PETSCII-Load's demo screen with `--border 2`); with a border of one colour or `block`, the flat core's `errshow` first, in the simulator, for every block number. `--stage1 --expect E`: the loader's own block damaged instead, in the tape's first second: stage 1 shows the error in colour E (pink where its border is red) and the load goes on |
@@ -2377,4 +2387,5 @@ config, so your VICE settings are never touched.
 
 On real hardware: [REALTEST.md](REALTEST.md) lists the tests VICE can't
 do (a real datasette's motor and heads, an Ultimate's turbo), and
-`python3 tools/realkit.py` puts their files in `realtest/`.
+The companion archive is `slopload-realtest-1.0-rc1.zip`. From the full source tree,
+`python3 tools/realkit.py` after both builds puts the files in `realtest/` and the archive in `releases/`.

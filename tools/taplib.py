@@ -25,17 +25,26 @@ def tap_write(path, pulses, hires=False):
             c = int(c)
             out += bytes([0, c & 255, (c >> 8) & 255, (c >> 16) & 255])
     hdr = b'C64-TAPE-RAW' + bytes([1, 0, 0, 0]) + struct.pack('<I', len(out))
-    open(path, 'wb').write(hdr + out)
+    with open(path, 'wb') as f:
+        f.write(hdr + out)
 
 
 def tap_read(path, phase=0):
     """the pulses (cycles) of a TAP file. Version 2 holds half-waves (as
     some captures write): two make a pulse, paired from the half-wave at
     phase (0 or 1)."""
-    d = open(path, 'rb').read()
+    with open(path, 'rb') as f:
+        d = f.read()
     if d[:12] != b'C64-TAPE-RAW':
         raise ValueError(f"{path}: not a TAP file")
+    if len(d) < 20:
+        raise ValueError(f"{path}: truncated TAP header")
     ver = d[12]
+    if ver not in (0, 1, 2):
+        raise ValueError(f"{path}: unsupported TAP version {ver}")
+    size = struct.unpack_from('<I', d, 16)[0]
+    if size != len(d) - 20:
+        raise ValueError(f"{path}: TAP header declares {size} data bytes, found {len(d) - 20}")
     if ver == 2:
         h = tap_values(d)[phase:]
         return [a + b for a, b in zip(h[0::2], h[1::2])]
@@ -50,6 +59,8 @@ def tap_values(d):
         b = d[i]
         if b == 0:
             if ver >= 1:
+                if i + 4 > len(d):
+                    raise ValueError("truncated TAP extended pulse")
                 p.append(d[i + 1] | d[i + 2] << 8 | d[i + 3] << 16)
                 i += 4
             else:

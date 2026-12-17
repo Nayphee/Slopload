@@ -1,5 +1,21 @@
 # SlopLoad releases
 
+## 1.0-rc1 (2026-12-18)
+
+First release candidate for SlopLoad 1.0. The loader and tape format
+remain compatible with 0.21.0.
+
+- Mastering rejects a nonzero byte at $0800 in an extra PRG and a level
+  loader placed at $0800. BASIC initialisation clears that location.
+- A failed master preserves the existing destination. Multi-side output
+  is committed per side. Calibration accepts TAP, WAV and MP3 names only.
+- Tape inspection lists each program with its own blocks. TAP reading
+  checks the header, version, payload size and extended pulse lengths.
+- The source test runners name and count missing GAMEBASE and HVSC cases.
+- The companion hardware kit includes current disks and instructions,
+  an alignment signal, a screen-on load and a three-file motor restart
+  test. See REALTEST.md for the first recording and expected results.
+
 ## 0.21.0 (2026-12-07)
 
 **The lines in the border alone: `-screenon`** (the PC tool). The

@@ -227,6 +227,8 @@ Real decks (wow, flutter, peak shift: VICE has none of these):
   For sound files: -calibrate cal.wav, put it through the same encoder
   (or the player, recorded back), and -analyse that .wav or .mp3.
 """
+from contextlib import contextmanager
+import tempfile
 import json
 import os
 import struct
@@ -1029,7 +1031,6 @@ def align_part(o, sets, table=None):
     for k in ('stripes', 'cycle', 'precomp', 'hires', 'screenon'):
         if o.get(k) is not None:
             po[k] = o[k]
-    import tempfile
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, 'align.prg')
         open(f, 'wb').write(prg)
@@ -1121,14 +1122,38 @@ def number(opt, v):
     return -n if neg else n
 
 
+@contextmanager
+def tape_output(path):
+    """Publish only a completed tape. Keep the staging file on the same filesystem."""
+    if os.path.splitext(path)[1].lower() not in ('.tap', '.wav', '.mp3'):
+        raise Fail(f"{path}: the tape is written as a .tap, a .wav or an .mp3 (by its ending)")
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(path))) as folder:
+        staged = os.path.join(folder, os.path.basename(path))
+        yield staged
+        os.replace(staged, path)
+
+
+def check_start_byte(name, addr, data):
+    # The exit stub calls BASIC initialisation even for a direct JMP.
+    if addr == 0x0800 and data[0]:
+        raise Fail(f"{name} has ${data[0]:02X} at $0800, which the start clears (BASIC's"
+                   " zero byte before a program: the KERNAL's own start writes it): a program from $0801, or"
+                   " a 0 there")
+
+
 def master(prg, tap, o, quiet=False):
     """one program's tape: written to tap (.tap, .wav or .mp3) and
     reported; with tap None, only built and checked (a tape side's part).
     Returns the pulses; quiet: a dict of the pulses, the blocks' spans
     (for the sound check), the name, the program's range and its seconds,
     with no report"""
-    if tap is not None and os.path.splitext(tap)[1].lower() not in ('.tap', '.wav', '.mp3'):
-        raise Fail(f"{tap}: the tape is written as a .tap, a .wav or an .mp3 (by its ending)")
+    if tap is None:
+        return _master(prg, None, o, quiet, None)
+    with tape_output(tap) as staged:
+        return _master(prg, tap, o, quiet, staged)
+
+
+def _master(prg, tap, o, quiet, staged):
     if o.get('timeleft') and 'timesecs' not in o:
         # -timeleft: the seconds a phase takes go into the module's header,
         # which is on the tape before that phase. So the tape is built
@@ -1368,10 +1393,7 @@ def master(prg, tap, o, quiet=False):
     mend = maddr + len(mdata)
     if mend > 0x10000:
         raise Fail("program runs past $ffff")
-    if maddr == 0x0800 and mdata[:1] not in (b'', b'\x00'):
-        raise Fail(f"{os.path.basename(prg)} has ${mdata[0]:02X} at $0800, which the start clears (BASIC's"
-                   " zero byte before a program: the KERNAL's own start writes it): a program from $0801, or"
-                   " a 0 there")
+    check_start_byte(os.path.basename(prg), maddr, mdata)
     for lo, hi, what in LOADER_RANGES:
         if overlap((maddr, mend), (lo, hi)):
             raise Fail(f"program ${maddr:04X}-${mend - 1:04X} overlaps {what} (${lo:04X}-${hi - 1:04X})")
@@ -1386,6 +1408,7 @@ def master(prg, tap, o, quiet=False):
         if not os.path.isfile(f):
             raise Fail(f"-also: no file {f}")
         a, d = load_prg(f)
+        check_start_byte(f"-also: {os.path.basename(f)}", a, d)
         if a + len(d) > 0x10000:
             raise Fail(f"-also: {os.path.basename(f)} runs past $ffff")
         for lo, hi, what in LOADER_RANGES:
@@ -1409,6 +1432,8 @@ def master(prg, tap, o, quiet=False):
             raise Fail("-levels and -nomotor: the level loader stops the tape between files, which a CD or"
                        " MP3 player doesn't do")
         at = o['levelsat']
+        if at == 0x0800:
+            raise Fail("-levelsat: BASIC initialisation clears $0800 before the program starts")
         import build as B
         import contextlib
         import io
@@ -2056,16 +2081,15 @@ def master(prg, tap, o, quiet=False):
     if tap is None:
         back = pulses
     elif ext in ('.wav', '.mp3'):
-        back = write_sound(tap, pulses, o)
+        back = write_sound(staged, pulses, o)
         if len(back) != len(pulses):
-            os.remove(tap)
             raise Fail(f"{tap}: read back, the sound has {len(back) - len(pulses):+d} edges against"
                        f" the tape's {len(pulses)}: too much lost in it ("
                        + ("raise -bitrate; 192 or more suits every speed)" if ext == '.mp3' else
                           "raise -rate; 44100 suits every speed)"))
     else:
-        T.tap_write(tap, pulses, hires=o.get('hires', False))
-        back = T.tap_read(tap)
+        T.tap_write(staged, pulses, hires=o.get('hires', False))
+        back = T.tap_read(staged)
 
     # ---- check: decode it again with the model of the decoder
     got = T.decode_turbo([max(8, round(v)) for v in back[:nmain]], rom_end, pages)
@@ -2087,6 +2111,8 @@ def master(prg, tap, o, quiet=False):
         for i, b in enumerate(sd):
             if mem.get(sa + i) != b:
                 raise Fail(f"self-check failed: program byte ${sa + i:04X} differs")
+    if ext in ('.wav', '.mp3'):
+        sound_report = sound_check(tap, pulses, back, spans, o)
     if quiet:
         return dict(pulses=pulses, spans=spans, name=name_shown(name), addr=maddr, end=mend,
                     seconds=sum(pulses) / T.PAL_HZ, trailer=TRAILER_PULSES,
@@ -2293,7 +2319,7 @@ def master(prg, tap, o, quiet=False):
         print(f"  {'with them':28s} {sec(tot + sum(x[4] for x in lvsay)):7.1f} s   (self-check: every file decodes"
               " as the level loader reads it)")
     if ext in ('.wav', '.mp3'):
-        sound_check(tap, pulses, back, spans, o)
+        print(sound_report)
     if aligned:
         print(align_says(aligned))
     if later_blocks and o['autorun'] and nomotor_auto:
@@ -2634,8 +2660,7 @@ def place_show(mlen, music, pic, prog, sprites=0):
 
 def sound_check(path, pulses, back, spans, o):
     """how far the sound moved the edges, against what each block allows
-    (spans: first pulse, end, h, phase, jitter); said, and the file
-    removed if too far"""
+    (spans: first pulse, end, h, phase, jitter); reject it if too far"""
     worst = None
     for i0, i1, h, ph, jb in spans:
         e = max(abs(b - a) for a, b in zip(pulses[i0:i1], back[i0:i1]))
@@ -2644,13 +2669,12 @@ def sound_check(path, pulses, back, spans, o):
             worst = (e, allow, ph)
     e, allow, ph = worst
     how = f"MP3 {o.get('bitrate') or MP3_BITRATE} kbit/s" if path.lower().endswith('.mp3') else "WAV"
-    print(f"  sound: {how}, {o.get('rate') or 44100} Hz{', inverted' if o.get('invert') else ''};"
-          f" read back, the edges moved at most {e:.1f} cycles; the block that allows"
-          f" least takes +-{allow} ({ph}){'' if e < allow / 2 else ': TOO CLOSE'}")
     if e >= allow / 2:
-        os.remove(path)
         raise Fail(f"{path}: the sound moves edges by {e:.1f} cycles, too close to the"
                    f" +-{allow} the tape allows: use a lower -speed or a higher -bitrate")
+    return (f"  sound: {how}, {o.get('rate') or 44100} Hz{', inverted' if o.get('invert') else ''};"
+            f" read back, the edges moved at most {e:.1f} cycles; the block that allows"
+            f" least takes +-{allow} ({ph})")
 
 
 def write_sound(path, pulses, o):
@@ -2660,7 +2684,6 @@ def write_sound(path, pulses, o):
     rate = o.get('rate') or A.RATE
     samples = A.synth(pulses, rate, invert=o.get('invert', False))
     if path.lower().endswith('.mp3'):
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             w = os.path.join(d, 'tape.wav')
             A.write_wav(w, samples, rate)
@@ -2683,8 +2706,8 @@ def read_pulses(path):
     if path.lower().endswith('.tap'):
         try:
             return T.tap_read(path)
-        except (ValueError, IndexError):
-            raise Fail(f"{path}: not a TAP file (or one cut short)")
+        except ValueError as ex:
+            raise Fail(str(ex)) from ex
     if not path.lower().endswith(('.wav', '.mp3')):
         raise Fail(f"{path}: a tape is a .tap, a .wav or an .mp3")
     import audio as A
@@ -2695,6 +2718,26 @@ def read_pulses(path):
     return [max(8, round(v)) for v in A.pulses_from_audio(s, r)]
 
 
+def tape_programs(path, pulses, rom):
+    """Pair each KERNAL header with its own stage 1 and turbo blocks."""
+    if len(rom) % 4:
+        raise Fail(f"{path}: {len(rom)} KERNAL blocks, not four a program (a header and a loader, each twice):"
+                   " not a tape slopload.py made, or one cut short")
+    try:
+        ss = sym('stage1')
+        offset = ss['s1_pages'] - ss['s1lo']
+    except (OSError, ValueError, KeyError):
+        offset = None
+    for i in range(0, len(rom), 4):
+        hdr = rom[i][2][9:]
+        if len(hdr) < 21:
+            raise Fail(f"{path}: short KERNAL header")
+        stage = rom[i + 2][2][9:]
+        pages = stage[offset] if offset is not None and offset < len(stage) else 3
+        limit = rom[i + 4][0] if i + 4 < len(rom) else len(pulses)
+        yield hdr, T.decode_turbo(pulses[:limit], rom[i + 3][1], pages)
+
+
 def info(path):
     p = read_pulses(path)
     rom = T.rom_decode(p)
@@ -2702,24 +2745,18 @@ def info(path):
     if not rom:
         print("  no KERNAL blocks found")
         return
-    hdr = rom[0][2][9:]
-    name = bytes(hdr[5:21]).decode('latin-1')
-    print(f"  KERNAL file \"{name.rstrip()}\" type {hdr[0]}  ${hdr[1] | hdr[2] << 8:04X}-${(hdr[3] | hdr[4] << 8) - 1:04X}")
-    last = rom[-1][1]
-    try:
-        ss = sym('stage1')
-        blk = rom[2][2][9:]
-        pages = blk[ss['s1_pages'] - ss['s1lo']]
-    except Exception:
-        pages = 3
-    for g in T.decode_turbo(p, last, pages):
-        if g['kind'] == 'core':
-            print(f"  core   ${g['addr']:04X}-${g['addr'] + len(g['data']) - 1:04X}"
-                  f"  period {g['period']}  {'ok' if g['ok'] else 'BAD CHECK'}")
-        else:
-            print(f"  #{g['seq']:<3d}  ${g['addr']:04X}-${g['addr'] + len(g['data']) - 1:04X}"
-                  f"  key ${g['key']:02X} flags ${g['flags']:02X} progress {g['prog']:3d}"
-                  f"  period {g['period']}  {'ok' if g['ok'] else 'BAD CHECK'}")
+    for hdr, blocks in tape_programs(path, p, rom):
+        name = bytes(hdr[5:21]).decode('latin-1')
+        print(f'  KERNAL file "{name.rstrip()}" type {hdr[0]}  '
+              f'${hdr[1] | hdr[2] << 8:04X}-${(hdr[3] | hdr[4] << 8) - 1:04X}')
+        for g in blocks:
+            if g['kind'] == 'core':
+                print(f"  core   ${g['addr']:04X}-${g['addr'] + len(g['data']) - 1:04X}"
+                      f"  period {g['period']}  {'ok' if g['ok'] else 'BAD CHECK'}")
+            else:
+                print(f"  #{g['seq']:<3d}  ${g['addr']:04X}-${g['addr'] + len(g['data']) - 1:04X}"
+                      f"  key ${g['key']:02X} flags ${g['flags']:02X} progress {g['prog']:3d}"
+                      f"  period {g['period']}  {'ok' if g['ok'] else 'BAD CHECK'}")
 
 
 def pulse_sets(h_min, pmin):
@@ -3009,16 +3046,17 @@ def tapeside(out, inputs, o):
             pre, aligned = align_part(o, set().union(*(r['sets'] for r in sd)), table)
             pulses[:0] = pre
             spans = [(a + len(pre), b + len(pre), h, ph, jb) for a, b, h, ph, jb in spans]
-        if ext == '.tap':
-            T.tap_write(path, pulses, hires=o.get('hires', False))
-            if len(T.tap_read(path)) != len(pulses):
-                raise Fail(f"{path}: read back, the pulses differ")
-        else:
-            back = write_sound(path, pulses, o)
-            if len(back) != len(pulses):
-                os.remove(path)
-                raise Fail(f"{path}: read back, the sound has {len(back) - len(pulses):+d} edges against"
-                           f" the tape's {len(pulses)}: too much lost in it (raise -bitrate)")
+        with tape_output(path) as staged:
+            if ext == '.tap':
+                T.tap_write(staged, pulses, hires=o.get('hires', False))
+                if len(T.tap_read(staged)) != len(pulses):
+                    raise Fail(f"{path}: read back, the pulses differ")
+            else:
+                back = write_sound(staged, pulses, o)
+                if len(back) != len(pulses):
+                    raise Fail(f"{path}: read back, the sound has {len(back) - len(pulses):+d} edges against"
+                               f" the tape's {len(pulses)}: too much lost in it (raise -bitrate or -rate)")
+                sound_report = sound_check(path, pulses, back, spans, o)
         tot = sum(pulses) / T.PAL_HZ
         where = f"tape {i // 2 + 1} side {'AB'[i % 2]}: " if len(sides) > 1 else ""
         left = f", {limit - tot:.0f} s of the side's {limit:.0f} left" if limit is not None else ""
@@ -3033,7 +3071,7 @@ def tapeside(out, inputs, o):
                   f" ({blocks(n + 2)} blocks), {r['seconds']:.1f} s")
             t += r['seconds'] if k == len(sd) - 1 else r['bare_s']
         if ext != '.tap':
-            sound_check(path, pulses, back, spans, o)
+            print(sound_report)
     if o.get('align') is not None:
         print(align_says(aligned))
     print(f"  speed {o['speed']}; every program checked by decoding its tape again")
@@ -3057,13 +3095,12 @@ def main(argv):
                 raise Fail("usage: slopload.py -calibrate out.tap")
             check_given(o, 'calibrate', pos[0])
             sets = cal_sets(o.get('jitter') or GAME_JITTER_DEFAULT)
-            if pos[0].lower().endswith(('.wav', '.mp3')):
-                import tempfile
-                with tempfile.TemporaryDirectory() as d:
-                    p = R.calibration_tap(os.path.join(d, 'cal.tap'), sets)
-                write_sound(pos[0], p, o)
-            else:
-                p = R.calibration_tap(pos[0], sets)
+            with tape_output(pos[0]) as staged:
+                if pos[0].lower().endswith(('.wav', '.mp3')):
+                    p = R.calibration_tap(os.path.join(os.path.dirname(staged), 'cal.tap'), sets)
+                    write_sound(staged, p, o)
+                else:
+                    p = R.calibration_tap(staged, sets)
             how = (" Put it through the encoder (or player) the tape will go through, then:"
                    " slopload.py -analyse that.mp3 (or .wav) -out deck.json"
                    if pos[0].lower().endswith(('.wav', '.mp3')) else

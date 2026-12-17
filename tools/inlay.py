@@ -136,24 +136,10 @@ def programs(path):
     rom = T.rom_decode(p)
     if not rom:
         raise Fail(f"{path}: no KERNAL file on it: not a tape slopload.py made")
-    if len(rom) % 4:
-        raise Fail(f"{path}: {len(rom)} KERNAL blocks, not four a program (a header and a loader, each twice):"
-                   " not a tape slopload.py made, or one cut short")
-    try:
-        ss = S.sym('stage1')
-    except Exception:
-        ss = None
     out = []
     at = 0                                          # the pulse a program's leader starts at
-    for i in range(0, len(rom), 4):
-        hdr = rom[i][2][9:]
+    for hdr, found in S.tape_programs(path, p, rom):
         name = shown(hdr[5:21])
-        try:
-            pages = rom[i + 2][2][9:][ss['s1_pages'] - ss['s1lo']]
-        except Exception:
-            pages = 3
-        limit = rom[i + 4][0] if i + 4 < len(rom) else len(p)
-        found = T.decode_turbo(p[:limit], rom[i + 3][1], pages)
         last = next((k for k, g in enumerate(found) if g['kind'] == 'block' and g['flags'] & T.F_LAST), None)
         if last is None or not found or found[0]['kind'] != 'core':
             raise Fail(f"{path}: \"{name}\" has no SlopLoad blocks after its KERNAL file (or stops before"
