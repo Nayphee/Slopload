@@ -109,20 +109,23 @@ bcd3    sta tmp
 ; addpoint  score + 1 in bcd, without decimal mode (the loader's
 ; interrupt doesn't cld); the camera a little quicker every 8
 addpoint
-        inc scl
-        lda scl
+        ldx scl
+        inx
+        txa
         and #15
         cmp #10
+        txa
         bcc @d
-        lda scl
         adc #5                  ; (carry set: + 6) the next ten
-        sta scl
         cmp #$a0
         bcc @d
-        lda #0
-        sta scl
+        ldx sch                 ; the hundreds, up to 999
+        cpx #9
+        lda #$99
+        bcs @d
         inc sch
-@d      lda scl
+        lda #0
+@d      sta scl
         and #7
         bne @s
         lda cspd
@@ -159,10 +162,9 @@ laneset lda crowd
         adc #19
         lsr a
         sta ej0
-        lda #5
-        bcs @t                  ; row 5 is a lane's top half
-        lda #4                  ; ... else its top is the blank row 4
-@t      sta erow0
+        lda #4                  ; row 5 is a lane's top half (c),
+        adc #0                  ; else its top is the blank row 4
+        sta erow0
         lda #lastrow            ; the last entry: (20 - erow0) / 2
         sec
         sbc erow0

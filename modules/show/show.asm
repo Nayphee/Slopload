@@ -202,14 +202,21 @@ init    lda #$20                ; the border black, unless the loader's
         bcc @p
         lda #$80                ; ntsc pitch table
 @p      sta builtin_flags
-@in     lda hsong
+@in     ldx #0                  ; (called as the tune's trial calls it: x and
+        ldy #0                  ; y 0, z and n from a, c clear)
+        clc
+        lda hsong
         jsr minit
 @on     lda #1
         sta musicon
 @x      rts
 
 minit   jmp (hminit)            ; (the header's)
-mplay   jmp (hmplay)
+mplay   lda #0                  ; (as its trial calls it: a, x and y 0, c clear)
+        tax
+        tay
+        clc
+        jmp (hmplay)
 mplayr = mplay                  ; (fadekit.asm's name)
 
 ; tick  a play call: once loaded and past the key (-wait), the fade
@@ -354,9 +361,11 @@ ending  bit ld_state
 ; hand  the music first: the module's parts are in (ld_seq has reached
 ; +78). The core calls its frame from now on (+81: the module's, or a
 ; chain's switch), its stop (+83) and counts its progress (+85); then
-; its init, then its frame, at once after a play call: the VIC as the
+; its init is called, at once after a play call: the VIC as the
 ; core leaves a module's init (the screen off, no sprites: the tune
-; alone touches only the border). This one's
+; alone touches only the border). It returns to the core, not here:
+; what loads next may be over this code by then (a long init came back
+; to the program's bytes, and the tape hung). This one's
 ; stop is never called: the tune plays on in the module (its +28 bit 4,
 ; the tool's), which doesn't start it again
 ; ------------------------------------------------------------
@@ -367,9 +376,7 @@ hand    ldx #5                  ; (+81 to +86, as the core's pt_frame,
         bpl @c
         lda #0
         sta ld_progress
-        jsr @in
-        jmp (hnframe)
-@in     jmp (hninit)
+        jmp (hninit)
 
 ; nextfr  wait for the raster to start a new frame (lower than the
 ; line it was last seen on)

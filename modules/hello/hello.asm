@@ -156,7 +156,10 @@ init    lda $dd02               ; the VIC's bank: CIA 2's port A, bits 0-1
         lda opts                ; playing already (a chain's second, or the
         and #$10                ; music first): it plays on
         bne @x
-        lda song                ; else started: A the song
+        tax                     ; else started: X and Y 0, the carry clear,
+        tay                     ; A the song (the tool tried it called so)
+        clc
+        lda song
         jsr tuneinit
 @x      rts
 @quiet  ldx #$18                ; no tune: the SID ours, silent, loud
@@ -169,7 +172,11 @@ init    lda $dd02               ; the VIC's bank: CIA 2's port A, bits 0-1
         rts
 
 tuneinit jmp (tinit)            ; (jsr here: the tune's own rts comes back)
-tuneplay jmp (tplay)
+tuneplay lda #0                 ; (A, X and Y 0, the carry clear)
+        tax
+        tay
+        clc
+        jmp (tplay)
 
 ; ------------------------------------------------------------
 ; frame  every frame: wait for the vertical blank, a tick (5 frames in

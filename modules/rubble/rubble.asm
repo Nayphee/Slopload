@@ -964,7 +964,7 @@ t_land  lda tmr
         cmp #landt
         bcc @x
         lda level
-        cmp #99
+        cmp #98                 ; (shown from 1: 99 the last)
         bcs @b
         inc level
 @b      jmp buildgo

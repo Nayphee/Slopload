@@ -318,7 +318,15 @@ tick    inc frm
         jsr readfire
         jsr startkey
         jsr soundkey
-        lda musicon
+        lda v3ok                ; (S brings the music back with voice 3 kept for
+        beq @v                  ; effects: this has none, its fader says)
+        lda music_flags
+        and #$fe
+        ldx cv+2
+        bne @w
+        ora #1
+@w      sta music_flags
+@v      lda musicon
         beq @m
         jsr mplay               ; the music: once a tick
 @m      jsr stickin

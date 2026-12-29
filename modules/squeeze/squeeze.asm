@@ -690,7 +690,7 @@ addpoint
         lda #perlevel
         sta lvcnt
         lda level
-        cmp #99
+        cmp #98                 ; (shown from 1: 99 the last)
         bcs @p
         inc level
         jsr setlevel

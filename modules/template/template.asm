@@ -206,7 +206,7 @@ t_title lda fpress
 ; round is over ----
 t_play  lda fire
         beq @over
-        lda tmr                 ; a point every 8 ticks
+        lda frm                 ; a point every 8 ticks (tmr stops at 255)
         and #7
         bne @b
         jsr addpoint
@@ -289,9 +289,13 @@ addpoint
         sta scl
         cmp #$a0
         bcc drawscore
-        lda #0
-        sta scl
+        ldx sch                 ; a hundred more, up to 999
+        cpx #9
+        lda #$99
+        bcs @s
         inc sch
+        lda #0
+@s      sta scl
 drawscore
         ldx #4
 @t      lda tx_score+1,x
