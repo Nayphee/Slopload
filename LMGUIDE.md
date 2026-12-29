@@ -815,15 +815,26 @@ sound. Let go, the gate goes off and the release fades it out.
         lda opts                ; playing already (a chain's second, or the
         and #$10                ; music first): it plays on
         bne @x
-        lda song                ; else started: A the song
+        tax                     ; else started: X and Y 0, the carry clear,
+        tay                     ; A the song (the tool tried it called so)
+        clc
+        lda song
         jsr tuneinit
 @x      rts
 ...
 tuneinit jmp (tinit)            ; (jsr here: the tune's own rts comes back)
-tuneplay jmp (tplay)
+tuneplay lda #0                 ; (A, X and Y 0, the carry clear)
+        tax
+        tay
+        clc
+        jmp (tplay)
 ```
 
-With a tune, start it: its init routine, with A the song's number. The
+With a tune, start it: its init routine, with A the song's number, X
+and Y 0 and the carry clear (A is 0 after the `and`, so `tax` and `tay`
+make the other two). That is how the tool called it when it tried the
+tune out, and some tunes go by what they find there: call the play
+routine the same way, with A 0 too. The
 tool may have started it already (+28 bit 4: a chain's second module, or
 the music first, playing while the module loaded), and then it plays on.
 The tool wrote the tune's two addresses into the header, so we call
@@ -1360,6 +1371,11 @@ spelling; none of them was tried.
 540 for n=n to 65535:get#2,x$:if st=0 then next
 550 m$="it can't be read to its end":if st<>64 then 1130
 560 close 2:close 3:close 14:close 15:pn(k)=n+1:if rl then g%(ng)=0:ng=ng+1
+562 m$="it can't load there":if a=0 or a+n>65535 then 1130
+564 if k=0 then 570
+566 for i=0 to k-1:m$="in the same memory as "+f$(i)
+568 if a+n>=pa(i) and a<pa(i)+pn(i) then 1130
+569 next
 570 next k:if rl=0 then 670
 580 rem its claim (+10) must move with it
 590 c=ha(10)+256*ha(11):if c=0 then c=65536
@@ -1405,8 +1421,8 @@ spelling; none of them was tried.
 990 close 1:close 15:goto 910
 1000 rem a byte that differs a bank lower: a relocation (it must be $40 less)
 1010 x=asc(x$+z$):y=asc(y$+z$)
-1020 if a>=49152 and ((x-y)and 255)=64 and ng<990 then 1070
-1030 v=a+n:gosub 1110:e$=e$+", at $"+hx$+":":m$="over 990 relocations"
+1020 if a>=49152 and ((x-y)and 255)=64 and ng+(n-p)/254<990 then 1070
+1030 v=a+n:gosub 1110:e$=e$+", at $"+hx$+":":m$="too many relocations"
 1040 if ((x-y)and 255)<>64 then m$="not $40 less (an address not from mb)"
 1050 if a<49152 then m$="it stays, but differs a bank lower"
 1060 goto 1130

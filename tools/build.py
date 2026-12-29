@@ -55,8 +55,9 @@ def expand(path, seen=None):
     return '\n'.join(out) + '\n'
 
 
-def assemble(path, name, subst=None, transform=None):
+def assemble(path, name=None, subst=None, transform=None):
     """Assemble one source. Returns (origin, data, labels).
+    Omit name to assemble in memory, without writing build files.
     subst: {equate name: value} replaces `name = ...` lines; transform:
     a function of the expanded source's text, applied first
     (tools/c64build.py's message packing)"""
@@ -67,14 +68,18 @@ def assemble(path, name, subst=None, transform=None):
         src, n = re.subn(rf'(?m)^{k}\s*=.*$', f'{k} = ${v:04x}', src)
         if n != 1:
             raise SystemExit(f"{path}: expected one '{k} =' line, found {n}")
-    os.makedirs(BUILD, exist_ok=True)           # (the error's dump goes there too)
     try:
         origin, data, labels, listing = asm6502.assemble(src)
     except asm6502.AsmError as ex:
+        if name is None:
+            raise SystemExit(f"{path}: {ex}")
+        os.makedirs(BUILD, exist_ok=True)
         # line numbers refer to the expanded text: show it
         dump = os.path.join(BUILD, name + '.expanded.asm')
         open(dump, 'w').write(src)
         raise SystemExit(f"{path}: {ex}\n(expanded source: {dump})")
+    if name is None:
+        return origin, data, labels
     os.makedirs(BUILD, exist_ok=True)
     with open(os.path.join(BUILD, name + '.lst'), 'w') as f:
         for n, pc, code, raw in listing:
@@ -126,6 +131,10 @@ def build_loader():
     # block): the per-pulse store off, the colour kept by the main loop
     build_core('core_flat', False, blocks=FLAT_EDITS)
     flat_check()
+    for name in ('core', 'core_measure', 'core_nopll', 'core_stripes', 'core_flat', 'core_fx'):
+        lb = json.load(open(os.path.join(BUILD, name + '.sym.json')))   # (pmode: its low byte only is set)
+        if len({lb[k] >> 8 for k in ('pl_dib', 'pl_pfx', 'pl_pilot')}) != 1:
+            raise SystemExit(f"{name}: pl_dib, pl_pfx and pl_pilot must start in one page")
     for name in ('core', 'core_stripes', 'core_flat', 'core_fx'):      # (setm: low bytes only)
         lb = json.load(open(os.path.join(BUILD, name + '.sym.json')))
         for t in ('cbase', 'pbase'):
@@ -499,6 +508,8 @@ def build_align():
 
 
 if __name__ == '__main__':
+    import fileguard
+    fileguard.no_arguments(__doc__)
     build_loader()
     build_align()
     build_modules()

@@ -150,7 +150,8 @@ it.
 
 - **`init`**: once, the screen off. The module sets up its screens and
   colours, starts the tune (if +13 isn't $FF and +28 bit 4 is clear:
-  `jsr` the tune's init with A = +13), and leaves the screen off.
+  `jsr` the tune's init with A = +13, X and Y 0 and the carry clear), and
+  leaves the screen off.
 - **`frame`**: in a loop, one call a frame. It waits for the raster
   itself (the core calls it again as soon as it returns), does a tick
   of its work, and returns with the carry set when the program should

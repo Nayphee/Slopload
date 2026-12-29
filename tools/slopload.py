@@ -8,7 +8,7 @@ Usage:
   slopload.py <in.prg> <out.wav|out.mp3> [opts] the same as sound, for a CD,
                                                 an MP3 player or a PC played
                                                 through an adapter or lead
-  slopload.py -info <file.tap|.wav|.mp3>        decode and list a SlopLoad tape
+  slopload.py -info <file.tap|.wav|.mp3> [-invert]   decode and list a SlopLoad tape
   slopload.py -version                          which SlopLoad this is
   slopload.py -tapeside <out.tap|.wav|.mp3> [prgs or folders] [-tape C60]
                                                 many programs on whole tape
@@ -178,7 +178,8 @@ Options (only the ones that differ from the defaults are needed):
                      loaded with the program). The game: LDA #n (0 the
                      first file), JSR ADDR; back with the file in memory,
                      the carry clear, X/Y the address after its last byte
-  -leader N          KERNAL leader pulses before the header (default 27136)
+  -leader N          KERNAL leader pulses before the header (default 27136;
+                     256 to 1000000)
   -align SECONDS     an alignment section first on the tape (10 to 600
                      seconds): a small program at the slowest speed, then
                      the tape's own tightest pulses for that long. The
@@ -199,7 +200,10 @@ Options (only the ones that differ from the defaults are needed):
                      tool reads the file back and refuses one that moves
                      the edges by half the margin or more
   -invert            the sound's polarity swapped, for a player or lead that
-                     inverts it (with the wrong one nothing loads at all)
+                     inverts it (with the wrong one nothing loads at all).
+                     For -info and -analyse, force inverted audio instead
+                     of detecting polarity automatically (a file read
+                     inverted is said to be, under its name).
 
 Tape sides (-tapeside): programs one after another, each its own file on
 the tape (its own KERNAL header, loader and blocks), no module, music or
@@ -221,16 +225,22 @@ loads at $0801 and starts with RUN, named on tape after its file.
 
 Real decks (wow, flutter, peak shift: VICE has none of these):
   slopload.py -calibrate cal.tap            every speed's test pulses
-  slopload.py -analyse dump.tap [-out deck.json] [-jitter N]
+  slopload.py -analyse dump.tap [-out deck.json] [-jitter N] [-invert]
                      the read-back dump of cal.tap from your deck: what it
                      does to each speed, and the speeds it can carry
+                     (-jitter N, with either: a module's edge jitter in
+                     cycles, 0 to 64; 48 if not given)
   For sound files: -calibrate cal.wav, put it through the same encoder
   (or the player, recorded back), and -analyse that .wav or .mp3.
 """
 from contextlib import contextmanager
+import contextlib
 import tempfile
 import json
+import math
 import os
+import shutil
+import stat
 import struct
 import sys
 
@@ -261,6 +271,7 @@ except OSError:
 # so the speeds below it are speed 0 there.
 SPEED_MIN, SPEED_MAX = -12, 13
 SPEEDS = range(SPEED_MIN, SPEED_MAX + 1)
+LEADER_MAX = 1_000_000          # -leader's most: 6.5 minutes of it (the standard leader is 27,136 pulses)
 
 
 def speed_h(n):
@@ -333,7 +344,8 @@ SCREEN_JITTER = 48
 SCREEN_JITTER_S1 = 52
 SCREEN_ON, SCREEN_OFF = 0x7b, 0x0b
 SCREEN_AT = 0x0334             # src/scron.asm, round a module's init and stop: the tape buffer (to
-SCREEN_AT2 = 0x02a7            # $0377), and the bytes below stage 1's low part
+SCREEN_AT2 = 0x02a7            # $0377), and the bytes from $02a7 (stage 1 has finished by then)
+SCREEN_END2 = 0x02c1           # ... to here
 # The core's interrupt, cycles per pulse of each class (0-3), and what
 # completing a byte adds: the worst over the decoder's states, from
 # tests/irqcycles.py (which checks these against the core). With the
@@ -376,7 +388,8 @@ def load_prg(path):
 
 
 def sym(name):
-    return json.load(open(os.path.join(BUILD, name + '.sym.json')))
+    with open(os.path.join(BUILD, name + '.sym.json')) as f:
+        return json.load(f)
 
 
 # control codes a tape's name may hold (what LOAD's FOUND prints: a {clr}
@@ -389,6 +402,28 @@ PETSCII_CODES = {'clr': 147, 'clear': 147, 'home': 19, 'black': 144, 'blk': 144,
                  'down': 17, 'up': 145, 'right': 29, 'left': 157}
 
 
+def decimal_value(text):
+    """Unsigned decimal for small fields. Reject oversized input before int()."""
+    # 640 is the smallest configurable Python int conversion limit. The
+    # digits 0 to 9 only: isdecimal() is true of other scripts' digits too.
+    if len(text) <= 640 and text.isascii() and text.isdigit():
+        return int(text)
+    return None
+
+
+def whole(text, hexes=True):
+    """a small whole number as typed, ValueError if it isn't one
+    (fileguard.whole: no 5_0, no digits of other scripts)"""
+    import fileguard
+    return fileguard.whole(text, hexes)
+
+
+def decimal(value):
+    """seconds as typed (fileguard.decimal); a number as it is"""
+    import fileguard
+    return fileguard.decimal(value) if isinstance(value, str) else float(value)
+
+
 def petscii_codes(s):
     """text as PETSCII: letters as typed on the C64 (unshifted), other
     printable characters as they are, {name} or {n} a control code"""
@@ -398,8 +433,9 @@ def petscii_codes(s):
         if s[i] == '{' and '}' in s[i:]:
             j = s.index('}', i)
             k = s[i + 1:j].strip().lower()
-            if k.isdigit() and int(k) < 256:
-                out.append(int(k))
+            code = decimal_value(k)
+            if code is not None and code < 256:
+                out.append(code)
             elif k in PETSCII_CODES:
                 out.append(PETSCII_CODES[k])
             else:
@@ -421,11 +457,18 @@ def petscii_name(s):
 def name_shown(s):
     """the tape's name as the report shows it: its 16 codes, a control
     code by its name in braces"""
+    return codes_shown(petscii_codes(s)[:16])
+
+
+def codes_shown(codes):
+    """PETSCII codes to print: a shifted letter as the letter, a control
+    code by its name in braces (one of them printed as it was could clear
+    a terminal)"""
     names = {}
     for k, c in PETSCII_CODES.items():
         names.setdefault(c, k)
-    return ''.join(chr(c) if 0x20 <= c <= 0x5f else '{' + names.get(c, str(c)) + '}'
-                   for c in petscii_codes(s)[:16]).rstrip()
+    return ''.join(chr(c) if 0x20 <= c <= 0x5f else chr(c - 0x80) if 0xc1 <= c <= 0xda else
+                   ' ' if c == 0xa0 else '{' + names.get(c, str(c)) + '}' for c in codes).rstrip()
 
 
 def overlap(a, b):
@@ -500,8 +543,8 @@ MODE_OPTS = {
                                         'spritespeed', 'spritemc', 'spriteexpand', 'then', 'musicstart'},
     'tapeside': TAPE_OPTS | SOUND_OPTS | SIDE_ONLY | {'tapeside'},
     'calibrate': SOUND_OPTS | {'calibrate', 'jitter'},
-    'analyse': {'analyse', 'jitter', 'out'},
-    'info': {'info'},
+    'analyse': {'analyse', 'jitter', 'out', 'invert'},
+    'info': {'info', 'invert'},
     'version': {'version'},
 }
 
@@ -523,6 +566,9 @@ def check_given(o, mode, out=None):
         raise Fail(f"-{k} doesn't go with -{mode}" if mode != 'master' else f"-{k} isn't used here")
     if 'rate' in given and not 8000 <= (o.get('rate') or 0) <= 192000:
         raise Fail("-rate must be 8000 to 192000 (the sound's samples a second: 44100 if not given)")
+    if 'jitter' in given and not 0 <= o.get('jitter', 0) <= GAME_JITTER_MAX:
+        raise Fail(f"-jitter must be 0 to {GAME_JITTER_MAX} (a module's edge jitter in cycles: {GAME_JITTER_DEFAULT}"
+                   " if not given)")
     if 'bitrate' in given and not 32 <= (o.get('bitrate') or 0) <= 320:
         raise Fail("-bitrate must be 32 to 320 (an .mp3's kbit/s: 320 if not given)")
     ext = os.path.splitext(out or '')[1].lower()
@@ -573,6 +619,14 @@ def parse_args(argv):
                     raise Fail(f"{a} needs a value")
                 v = argv[i + 1]
                 i += 1
+                # An empty value was taken for the option not given: -sid ""
+                # (a shell variable that isn't set) made a tape with no music
+                # and said nothing. A name or a text may be blanks.
+                if not (v if k in ('filename', 'scroll') else v.strip()):
+                    raise Fail(f"{a} needs a value: an empty one was given")
+                # (... and a list with a name missing went on without that file)
+                if k in ('also', 'levels', 'pages') and any(not x.strip() for x in v.split(',')):
+                    raise Fail(f"{a} {v}: a file's name is missing in the list (FILE,FILE...)")
                 if k in ('speed', 'bootspeed', 'start', 'status', 'blocksize', 'leader', 'jitter',
                          'rate', 'bitrate', 'song', 'align', 'levelsat'):
                     v = number(a, v)
@@ -627,6 +681,7 @@ def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
     if spec.lower() == 'none':
         return None
     import petscii as P
+    import lmreloc as LR
     pj = None
     if parts is not None:
         pass
@@ -644,10 +699,11 @@ def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
         path = spec
         (addr, data), extra = parts[0], parts[1:]
     elif spec.lower().endswith(P.ENDINGS):
-        if not str(o.get('screen') or 0).isdigit():
+        screen = decimal_value(str(o.get('screen') or 0))
+        if screen is None:
             raise Fail(f"-screen needs a screen's number (0 the first), not {o['screen']!r}")
         try:
-            scr = P.read(spec, int(o.get('screen') or 0))
+            scr = P.read(spec, screen)
             if o.get('font'):
                 scr = P.with_font(scr, o['font'])
             notes = []
@@ -664,7 +720,8 @@ def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
         try:
             parts, rel = P.read_lm(spec, rel=True)
         except (P.Bad, OSError) as ex:
-            raise Fail(str(getattr(ex, 'strerror', None) or ex))
+            import fileguard
+            raise Fail(fileguard.said(ex))
         path = spec
         (addr, data), extra = parts[0], parts[1:]
     else:
@@ -696,23 +753,48 @@ def find_game(spec, o=None, chain=False, parts=None, rel=None, moved=False):
     sfx = len(data) > 27 and bool(data[27] & 2)
     g = dict(path=path, addr=addr, data=data, end=addr + len(data), claim=claim,
              init=w(4), frame=w(6), stop=w(8), jitter=jit, share=share, sfx=sfx, extra=[])
+    # A movable PRG advertises its relocation tables in header byte 27.
+    # Losing the manifest can also lose a whole code segment.
+    if pj and data[27] & LR.FLAG and not os.path.isfile(pj):
+        raise Fail(f"{pj}: missing parts file for a relocatable module")
     if pj and os.path.exists(pj):
-        spec = json.load(open(pj))
-        for v in spec.values():         # a part: beside the parts file, else in SlopLoad's folder
-            if isinstance(v, dict) and 'prg' in v and not os.path.isabs(v['prg']):
-                near = os.path.join(os.path.dirname(os.path.abspath(pj)), v['prg'])
-                v['prg'] = near if os.path.exists(near) else os.path.join(ROOT, v['prg'])
+        try:
+            with open(pj) as manifest:
+                spec = json.load(manifest)
+        except RecursionError:                  # (brackets a thousand deep)
+            raise Fail(f"{pj}: not a module's parts file (nested too deep)")
+        except (OSError, ValueError) as ex:     # (not JSON, not text: a ValueError each)
+            raise Fail(f"{pj}: not a module's parts file ({getattr(ex, 'strerror', None) or ex})")
+        if not isinstance(spec, dict) or not spec:
+            raise Fail(f"{pj}: not a module's parts file (its parts by name, each with its 'prg')")
         if 'music' in spec:
             raise Fail(f"{pj}: a module brings no songs of its own any more: take 'music' out"
                        " (the tune is a file of its own: -sid FILE)")
-        for k, v in spec.items():       # parts always loaded with it (more of its code)
-            if isinstance(v, dict) and v.get('always') and extra is None:
-                if not os.path.exists(v['prg']):
-                    raise Fail(f"{path}: its part '{k}' is missing: {v['prg']}")
-                g['extra'].append(load_prg(v['prg']))
-        r = spec.get('relocs')                  # (tools/build.py's: the main part's, then the low's)
-        if r and len(r['lists']) == 1 + len(g['extra']):
-            rel = (r['lists'], r['bank'])
+        g['companions'] = [pj]
+        for k, v in spec.items():
+            if k == 'relocs':
+                continue
+            part = v.get('prg') if isinstance(v, dict) else None
+            if not isinstance(part, str) or not part.strip() or '\0' in part:
+                raise Fail(f"{pj}: part '{k}' needs a PRG filename in 'prg'")
+            if v.get('always') is not True:
+                raise Fail(f"{pj}: part '{k}' needs 'always' set to true")
+            if not os.path.isabs(part):
+                near = os.path.join(os.path.dirname(pj), part)
+                part = near if os.path.exists(near) else os.path.join(ROOT, part)
+            if not os.path.isfile(part):
+                raise Fail(f"{pj}: part '{k}' is missing: {part}")
+            g['companions'].append(part)
+            g['extra'].append(load_prg(part))
+        if 'relocs' in spec or data[27] & LR.FLAG:
+            r = spec.get('relocs')
+            if not isinstance(r, dict) or not isinstance(r.get('lists'), list):
+                raise Fail(f"{pj}: expected 'relocs' with 'lists' and 'bank'")
+            rel = (r['lists'], r.get('bank'))
+            try:
+                LR.validate([(addr, data)] + g['extra'], *rel)
+            except LR.Bad as ex:
+                raise Fail(f"{pj}: {ex}") from ex
     if extra:                           # (a .lm's or a screen's other parts)
         g['extra'] = [(a, bytes(d)) for a, d in extra]
     if path.lower().endswith(P.ENDINGS):
@@ -863,6 +945,30 @@ def then_module(spec, o, screen):
     return g, True
 
 
+def patched_words(sid):
+    """what sidstrip took out of a .sid, for the report"""
+    out = ['store' if lo is not None else f'read of ${hi:04X}' if hi else 'SEI' for _, lo, hi in sid['patched']] if sid else []
+    parts = [f"{n} {what if n == 1 else what.replace('read', 'reads') if what[0] == 'r' else what + 's'}"
+             for what in ('store', 'SEI', 'read of $DC0D', 'read of $DD0D') for n in [out.count(what)] if n]
+    return f"; {' and '.join([', '.join(parts[:-1])] * (len(parts) > 1) + parts[-1:])} taken out" if parts else ""
+
+
+KERNAL_AT = 0x0281             # the KERNAL's variables the loader's exit leaves as they are, and what
+KERNAL_VARS = bytes([0, 8, 0, 0xa0, 0, 14, 0, 4]) + bytes(29)    # a cold start leaves in them ($0281-$02A5)
+KERNAL_TAPE = 0xb2             # and those of its last LOAD: the tape buffer's address, the file's name and
+KERNAL_FILE = bytes([0x3c, 3, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7])   # device, the motor ($B2-$C0), as one from tape
+
+
+def kernal_back(ws, zp):
+    """what of the KERNAL's a tune that writes ws and zp leaves wrong for the
+    program: the blocks that set it again after the tune, as a C64 just
+    switched on and a LOAD from tape have it. The loader's exit sets the
+    rest itself, so a BASIC program came up with its screen elsewhere, and
+    one that went on to use the tape wrote over other memory"""
+    tape = range(KERNAL_TAPE, KERNAL_TAPE + len(KERNAL_FILE))
+    return (([(KERNAL_AT, KERNAL_VARS)] if any(overlap(c, (KERNAL_AT, KERNAL_AT + len(KERNAL_VARS))) for c in ws) else [])
+            + ([(KERNAL_TAPE, KERNAL_FILE)] if any(a in tape for a in zp) else []))
+
 CHAIN_AT = 0x0378              # the switch's code: src/chain.asm (the tape buffer)
 
 
@@ -875,8 +981,8 @@ def chain_shim(a, b, pstep, cs):
     import contextlib
     import io
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        org, data, labs = B.assemble(os.path.join(ROOT, 'src', 'chain.asm'), 'chain_placed',
-                                     {'chainat': CHAIN_AT, 'a_frame': a['frame'], 'a_stop': a['stop'],
+        org, data, labs = B.assemble(os.path.join(ROOT, 'src', 'chain.asm'),
+                                     subst={'chainat': CHAIN_AT, 'a_frame': a['frame'], 'a_stop': a['stop'],
                                       'b_init': b['init'], 'b_frame': b['frame'], 'b_stop': b['stop'],
                                       'pstep': pstep, 'pt_frame': cs['pt_frame'], 'pt_step': cs['pt_step'],
                                       **({'stpages': b['stage']['pages'], 'stfrom': b['stage']['to'] >> 8,
@@ -887,13 +993,13 @@ def chain_shim(a, b, pstep, cs):
     return dict(addr=org, data=bytes(data), cframe=labs['cframe'], cstop=labs['cstop'], labs=labs)
 
 
-def screen_switch(cs, s1lo, init, hand, frame, stop, strs, tune, cyc):
+def screen_switch(cs, init, hand, frame, stop, strs, tune, cyc):
     """src/scron.asm assembled for a tape (-screenon): what goes round a
     module's init (the screen off for it, as every module is promised),
     its first frame (the lines back after it) and its stop (40 columns
-    again for the final phase). cs: the core's symbols; s1lo: where
-    stage 1's low part starts; init: the init the core calls; hand: the
-    module's, handed over to after the music first (or init again);
+    again for the final phase). cs: the core's symbols; init: the init
+    the core calls; hand: the module's, handed over to after the music
+    first (or init again);
     frame, stop: the frame and the stop the core calls (the module's, or
     a chain's switch's); strs: the lines on through the module
     (-showstripes: they stop for an init, the border black, and come
@@ -907,15 +1013,15 @@ def screen_switch(cs, s1lo, init, hand, frame, stop, strs, tune, cyc):
     import contextlib
     import io
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        org, data, labs = B.assemble(os.path.join(ROOT, 'src', 'scron.asm'), 'scron_placed',
-                                     {'scat': SCREEN_AT, 'scat2': SCREEN_AT2, 'sc_init': init, 'sc_hand': hand,
+        org, data, labs = B.assemble(os.path.join(ROOT, 'src', 'scron.asm'),
+                                     subst={'scat': SCREEN_AT, 'scat2': SCREEN_AT2, 'sc_init': init, 'sc_hand': hand,
                                       'sc_frame': frame, 'sc_stop': stop,
                                       'sc_strs': 0x20 if strs else 0, 'sc_bord': 0x8c if strs else 0x2c,
                                       'sc_tail': 0xea if strs and tune else 0x60,
                                       'sc_cyoff': cyc[0], 'sc_cyon': cyc[1],
                                       'sc_last': cs['errshow'] if strs else cs['stroff'],
                                       'strph': cs['strph'], 'stroff': cs['stroff'], 'cycle': cs['cycle']})
-    assert org == SCREEN_AT2 and labs['scend2'] <= s1lo, "src/scron.asm runs into stage 1's low part"
+    assert org == SCREEN_AT2 and labs['scend2'] <= SCREEN_END2, "src/scron.asm: its first part is too long"
     assert labs['scend'] <= CHAIN_AT, "src/scron.asm runs into a chain's switch"
     return dict(parts=[(SCREEN_AT2, bytes(data[:labs['scend2'] - org])),
                        (SCREEN_AT, bytes(data[SCREEN_AT - org:labs['scend'] - org]))],
@@ -943,10 +1049,21 @@ def level_classes(num, addr, data, h):
             + T.turbo_classes(bytes([T.xor_all(data)])) + [0] * (-(-int(LEVEL_TRAIL * T.PAL_HZ) // (4 * h))))
 
 
+def level_gap(pulses, h):
+    """a pulse among them no byte has, to src/level.asm: 12 quanta or more
+    (the tape stopped), or less than one"""
+    return any(not 1 <= p / h < 12 for p in pulses)
+
+
+def level_class(p, h):
+    """a pulse's class to the level loader (a gap, as a glitch: 0)"""
+    return 0 if p >= 12 * h else min(3, max(0, int((p / h - 3) // 2)))
+
+
 def level_decode(pulses, h):
     """the files in pulses as src/level.asm reads them (the quantum
-    known): [(number, address, data, its check right)]"""
-    cl = [min(3, max(0, int((p / h - 3) // 2))) for p in pulses]
+    known): [(number, address, data, its check right and no gap in it)]"""
+    cl = [level_class(p, h) for p in pulses]
     n = len(cl)
 
     def byte(i):
@@ -970,9 +1087,11 @@ def level_decode(pulses, h):
         c = LEVEL_SEED
         for b in hdr:
             c ^= b
-        if c or hdr[0] != LEVEL_MAGIC:
+        if c or hdr[0] != LEVEL_MAGIC or level_gap(pulses[i:j], h):
             continue
         ln = (hdr[5] - (1 if hdr[4] else 0)) * 256 + hdr[4]
+        if ln <= 0:                             # (a damaged one, whatever its check says)
+            continue
         if j + 4 * (ln + 1) > n:
             break
         data = bytearray()
@@ -980,7 +1099,8 @@ def level_decode(pulses, h):
             b, j = byte(j)
             data.append(b ^ hdr[6])
         chk, j = byte(j)
-        out.append((hdr[1], hdr[2] | hdr[3] << 8, bytes(data), chk == T.xor_all(data)))
+        out.append((hdr[1], hdr[2] | hdr[3] << 8, bytes(data),
+                    chk == T.xor_all(data) and not level_gap(pulses[i + 36:j], h)))
         i = j
     return out
 
@@ -1004,6 +1124,34 @@ def align_signal(h, m, seconds, table=None):
     one = sum(T.pulse(c, h, m) for c in ALIGN_SEQ)
     reps = max(1, -(-int(seconds * T.PAL_HZ) // one))
     return R.apply_precomp(ALIGN_SEQ * reps, h, table, m, prev=ALIGN_SEQ[-1])
+
+
+def deck_table(path):
+    """Read -analyse's nonempty mapping of h:m to four-by-four shifts."""
+    if path is None:
+        return None
+    try:
+        with open(path) as profile:
+            table = json.load(profile)['precomp']
+        if not isinstance(table, dict) or not table:
+            raise ValueError
+        for key, matrix in table.items():
+            h, m = map(int, key.split(':'))
+            if h <= 0 or m not in (2, 3, 4):
+                raise ValueError
+            if not isinstance(matrix, list) or len(matrix) != 4:
+                raise ValueError
+            for row in matrix:
+                if not isinstance(row, list) or len(row) != 4:
+                    raise ValueError
+                # A shift is in units of h. Even the longest pulse (10h)
+                # must fit the TAP's 24-bit cycle count. This also rejects
+                # NaN, infinities and huge integers before pulse arithmetic.
+                if any(type(x) not in (int, float) or not abs(x) <= 0xffffff / H_MAX - 10 for x in row):
+                    raise ValueError
+        return table
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Fail(f"{path}: not a deck's file (slopload.py -analyse dump.tap -out deck.json makes one)")
 
 
 def align_part(o, sets, table=None):
@@ -1038,7 +1186,7 @@ def align_part(o, sets, table=None):
     bare = r['pulses'][:len(r['pulses']) - r['trailer']]
     sig = align_signal(h, m, secs, table)
     return bare + sig + [int(ALIGN_GAP * T.PAL_HZ)], dict(
-        h=h, m=m, boot=sum(bare) / T.PAL_HZ, signal=sum(sig) / T.PAL_HZ, first=len(bare), pulses=len(sig))
+        h=h, m=m, boot=sum(bare) / T.PAL_HZ, signal=sum(sig) / T.PAL_HZ, first=len(bare), pulses=len(sig), check=r['check'])
 
 
 def align_says(a):
@@ -1111,26 +1259,158 @@ def align_model(pulses, state, c0, h, ntsc=False):
 
 
 def number(opt, v):
-    """an option's whole number: decimal, or hex as $c000 or 0xc000"""
+    """an option's whole number: decimal, or hex as $c000 or 0xc000. One
+    Python reads but won't print is refused here (int() takes a hex number
+    of any length, str() none of over 4300 digits: one of thousands of hex
+    digits ended a later message in a traceback); any other is its
+    option's to judge"""
     t = v.strip().lower()
     neg = t.startswith('-')
-    t = t[1:] if neg else t
+    t = t[1:] if t[:1] in ('-', '+') else t
+    shown = v if len(v) <= 40 else v[:37] + '...'
     try:
-        n = int(t[1:], 16) if t.startswith('$') else int(t, 16) if t.startswith('0x') else int(t, 10)
+        # The digits themselves, one sign before them at most: int() takes
+        # a sign of its own after a stripped minus or $, and reads 5_0 as
+        # 50, blanks inside "$ 5" and the digits of other scripts.
+        digits, base = (t[1:], 16) if t.startswith('$') else (t[2:], 16) if t.startswith('0x') else (t, 10)
+        if not digits or any(c not in '0123456789abcdef'[:base] for c in digits):
+            raise ValueError
+        n = int(digits, base)
     except ValueError:
-        raise Fail(f"{opt} needs a whole number (or $hex), not {v!r}")
+        raise Fail(f"{opt} needs a whole number (or $hex), not {shown!r}")
+    try:
+        str(n)
+    except ValueError:
+        raise Fail(f"{opt} {shown}: larger than any number an option takes")
     return -n if neg else n
 
 
-@contextmanager
-def tape_output(path):
-    """Publish only a completed tape. Keep the staging file on the same filesystem."""
+def tape_destination(path, inputs=()):
     if os.path.splitext(path)[1].lower() not in ('.tap', '.wav', '.mp3'):
         raise Fail(f"{path}: the tape is written as a .tap, a .wav or an .mp3 (by its ending)")
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(path))) as folder:
-        staged = os.path.join(folder, os.path.basename(path))
-        yield staged
-        os.replace(staged, path)
+    return output_destination(path, inputs)
+
+
+def output_destination(path, inputs):
+    """Resolve directory links before .., including when the last name is new.
+    What is there already is replaced only if nothing is lost that the
+    name given doesn't tell of: not an input, not a folder, not a file of
+    SlopLoad's own (one a release holds, or one in its folder reached by
+    a link of another ending: a tape's name linked to
+    build/modules/show.prg took the picture module away), and
+    not a file that is write-protected (the staged write replaces a file,
+    which the folder's permissions allow whatever the file's own say:
+    0.21.0 wrote into the file and was refused)."""
+    try:
+        target = os.stat(path)  # propagate loops and permission errors, unlike realpath alone
+    except FileNotFoundError:
+        target = None
+    dest = os.path.realpath(path)
+    if target is None:
+        # A dangling final link is fine. Never collapse a missing directory
+        # followed by .. onto an unrelated existing file.
+        import fileguard
+        try:
+            fileguard.unplaced(path)
+        except fileguard.Refused as ex:
+            raise Fail(str(ex))
+        return dest
+    for source in inputs:
+        try:
+            same = os.path.samestat(target, os.stat(source))
+        except FileNotFoundError:
+            continue  # the master reports missing inputs
+        if same:
+            raise Fail(f"{path}: would overwrite input {source}")
+    if stat.S_ISDIR(target.st_mode):
+        raise Fail(f"{path}: is a folder")
+    # a file a release holds, whatever its ending (README.md took a deck's
+    # profile, 1.0-rc10 and before): fileguard.py knows them, for every tool
+    import fileguard
+    mine = fileguard.own_as(target)
+    if mine is not None:
+        raise Fail(f"{path}: would overwrite {fileguard.shown(mine)}, a file of SlopLoad's own")
+    ending = lambda name: os.path.splitext(name)[1].lower()
+    own = os.path.realpath(ROOT)
+    try:
+        inside = os.path.commonpath([os.path.normcase(own), os.path.normcase(dest)]) == os.path.normcase(own)
+    except ValueError:                  # (on another drive)
+        inside = False
+    if inside:
+        relative = os.path.relpath(dest, own)
+        name = os.path.basename(dest).lower()
+        # Deck profiles and the build's symbol and module tables are all
+        # JSON. Protect those tables even when the user names one directly.
+        metadata = name.endswith(('.sym.json', '.parts.json')) or name == 'parts.json'
+        internal = (relative.lower() in ('version', 'manifest.txt') or
+                    ending(dest) in ('.bin', '.prg', '.lm', '.slm', '.asm', '.bas', '.py', '.sid',
+                                     '.d64', '.d81'))
+        if metadata or internal or ending(dest) != ending(path):
+            raise Fail(f"{path}: would overwrite {relative}, a file of SlopLoad's own")
+    if stat.S_ISREG(target.st_mode):
+        # asked of the system as a writer of the file itself would ask
+        # (nothing is written): the permission bits alone don't tell on
+        # every filesystem, nor for every user
+        try:
+            os.close(os.open(dest, os.O_WRONLY))
+        except PermissionError:
+            raise Fail(f"{path}: is write-protected, and left as it is (allow writing to it, or give another name)")
+        except OSError as ex:
+            raise Fail(f"{path}: {ex.strerror or ex}")
+    return dest
+
+
+def tape_inputs(programs, o):
+    """every file a mastering reads that its command line names"""
+    yield from programs
+    if 'core' in o:
+        for suffix in ('.bin', '.sym.json'):
+            yield os.path.join(BUILD, o['core'] + suffix)
+    for key in ('module', 'then', 'sid', 'font', 'sprite', 'precomp'):
+        if o.get(key) and not (key == 'module' and o[key].lower() == 'none'):
+            yield o[key]
+    for key in ('also', 'levels', 'pages'):
+        yield from (x.strip() for x in str(o.get(key) or '').split(',') if x.strip())
+
+
+def writing_failed(ex, folder, path):
+    """an error as path was written to its staging file in folder, said of
+    path: a full disk's names no file, and the staging file's name is
+    nobody's. One about another file (an input's) stays as it is"""
+    import fileguard
+    if isinstance(ex, fileguard.Refused) or ex.filename is not None and os.path.dirname(os.fsdecode(ex.filename)) != folder:
+        return ex
+    return Fail(f"{path}: {ex.strerror or ex}")
+
+
+@contextmanager
+def staged_output(path, dest):
+    """Publish a completed file on the same filesystem, preserving links and permissions.
+    A destination that is there and is no plain file (a pipe, a device)
+    is written into, not replaced by a file. What goes wrong with the
+    folder or the last step is said of the name given, not of the staging
+    file's; what goes wrong in the writing itself is the writer's to say."""
+    plain = os.path.isfile(dest) or not os.path.exists(dest)
+    try:
+        holder = tempfile.TemporaryDirectory(dir=os.path.dirname(dest) if plain else None)
+    except OSError as ex:
+        raise Fail(f"{path}: {ex.strerror or ex}")
+    with holder as folder:
+        staged = os.path.join(folder, os.path.basename(path))     # (the name given: its ending says the format)
+        try:
+            yield staged
+        except OSError as ex:
+            raise writing_failed(ex, folder, path)
+        try:
+            if plain:
+                if os.path.isfile(dest):
+                    os.chmod(staged, os.stat(dest).st_mode & 0o7777)
+                os.replace(staged, dest)
+            else:
+                with open(staged, 'rb') as done, open(dest, 'wb') as out:
+                    shutil.copyfileobj(done, out)
+        except OSError as ex:
+            raise Fail(f"{path}: {ex.strerror or ex}")
 
 
 def check_start_byte(name, addr, data):
@@ -1149,7 +1429,8 @@ def master(prg, tap, o, quiet=False):
     with no report"""
     if tap is None:
         return _master(prg, None, o, quiet, None)
-    with tape_output(tap) as staged:
+    dest = tape_destination(tap, tape_inputs([prg], o))
+    with staged_output(tap, dest) as staged:
         return _master(prg, tap, o, quiet, staged)
 
 
@@ -1182,8 +1463,9 @@ def _master(prg, tap, o, quiet, staged):
         raise Fail("-start must be an address, $0000 to $FFFF")
     if not 0 <= o['status'] <= 0xff:
         raise Fail("-status must be a byte, $00 to $FF")
-    if o['leader'] < 256:
-        raise Fail("-leader must be 256 pulses or more (the KERNAL finds the header by it)")
+    if not 256 <= o['leader'] <= LEADER_MAX:
+        raise Fail(f"-leader must be 256 to {LEADER_MAX} pulses (the KERNAL finds the header by 256;"
+                   f" {LEADER_MAX} is six and a half minutes of leader)")
     if 'status' in (o.get('given') or ()) and o['start'] is None:
         raise Fail("-status goes with -start ADDR (the port's value at the jump; a program started with RUN"
                    " gets BASIC's own)")
@@ -1263,6 +1545,12 @@ def _master(prg, tap, o, quiet, staged):
         game = find_game(os.path.join(BUILD, 'modules', 'show.prg'))     # (the tool's own)
         if show in ('picture', 'picmusic'):
             pic = load_picture(o['picture'])
+    # Only the module reader knows the paths resolved from each parts file.
+    # Check them before chain placement can replace a module with a moved copy.
+    if tap is not None:
+        for module in (game, chainb):
+            if module and module.get('companions'):
+                output_destination(tap, module['companions'])
     if show == 'module':
         last = chainb or game                       # (the module showing when the program is in)
         gflags = last['data'][27] if len(last['data']) > 27 else 0
@@ -1432,13 +1720,15 @@ def _master(prg, tap, o, quiet, staged):
             raise Fail("-levels and -nomotor: the level loader stops the tape between files, which a CD or"
                        " MP3 player doesn't do")
         at = o['levelsat']
+        if not 0 <= at <= 0xffff:
+            raise Fail(f"-levelsat {at}: an address, $0801 to $FFFF")
         if at == 0x0800:
             raise Fail("-levelsat: BASIC initialisation clears $0800 before the program starts")
         import build as B
         import contextlib
         import io
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            org, lvd, lvlab = B.assemble(os.path.join(ROOT, 'src', 'level.asm'), 'level_placed', {
+            org, lvd, lvlab = B.assemble(os.path.join(ROOT, 'src', 'level.asm'), subst={
                 'lvbase': at & 0xffff, 'lvstripe': 0x8e if smode == 'rainbow' else 0x2c,
                 'lverr': 10 if smode != 'rainbow' and scol == 2 else 2})
         lvr = (at, at + len(lvd))
@@ -1492,6 +1782,8 @@ def _master(prg, tap, o, quiet, staged):
         raise Fail("-music: the songs aren't built in any more: a tune is a file of its own, -sid FILE"
                    " (.sid or .slm; the demos: music/build/enigma.sid, slopload.sid, ozgold.sid)")
     if o.get('sid'):
+        if show == 'none' and str(o.get('show')).lower() == 'module':
+            raise Fail("-show module needs a module: -module FILE (-sid alone: leave -show out)")
         if show == 'none':
             raise Fail(f"-sid plays with a module or alone, not with -show none")
         import sidstrip as SS
@@ -1511,16 +1803,18 @@ def _master(prg, tap, o, quiet, staged):
         except (SS.Refused, SF.Bad) as ex:
             raise Fail(str(ex))
         except OSError as ex:
-            raise Fail(f"{o['sid']}: {ex}")
+            raise Fail(f"{o['sid']}: {ex.strerror or ex}")
         for g in ([game] + ([chainb] if chainb else [])) if show == 'module' else []:
             why = SS.game_ok(m, [(a, c) for a, c in g['claims']], os.path.basename(g['path']))
             if why:
-                raise Fail(f"{os.path.basename(o['sid'])} can't play beside {os.path.basename(g['path'])}:"
-                           f" {why}. Alone (no -module), or with a picture, it can play")
+                alone = SS.show_ok(m)
+                raise Fail(f"{os.path.basename(o['sid'])} can't play beside {os.path.basename(g['path'])}: {why}"
+                           + ("" if alone == why else f". Nor alone: {alone}" if alone else
+                              ". Alone (no -module), or with a picture, it can play"))
         end_ = m['load'] + len(m['data'])
         mus = dict(addr=m['load'], data=m['data'], claims=[(m['load'], end_)] + list(m['workspace']),
                    relocs=m.get('relocs'), workspace=list(m['workspace']), songs=m.get('songs', 1),
-                   init=m['init'], play=m['play'], per_pal=m['per_pal'], per_ntsc=m['per_ntsc'],
+                   init=m['init'], play=m['play'], per_pal=m['per_pal'], per_ntsc=m['per_ntsc'], zp=m['zp'],
                    flags=2, song_a=m['song'] - 1, play_cycles=m['play_clk'], sid=m,
                    label=(f"{m['name']} (a PRG tune)" if m.get('prg') else
                           f"{m['name']} / {m['author']}" + (f", song {m['song']}" if m.get('songs', 1) > 1 else "")))
@@ -1541,9 +1835,14 @@ def _master(prg, tap, o, quiet, staged):
         # its workspace is only written as it plays, once stage 1 is done
         # with $0200-$03ff (the exit code goes there after the music stops)
         busy = [(lo, hi, what) for lo, hi, what in LOADER_RANGES]
-        busy_ws = [(0, 0x200, 'zero page and the stack'), (0x400, 0x800, 'the core'),
-                   (0x2f9, 0x300, "the loader's exit ($02F9-$02FF: stage 1's last bytes, run at the end)"),
-                   (0xfffa, 0x10000, "the CPU's vectors")]
+        if mus['relocs'] is None:                   # (one that can move is moved out of it)
+            busy.append((0xd000, 0xe000, "the I/O ($D000-$DFFF), and the tune can't be moved"))
+        busy_ws = list(SS.LOADER_WS)
+        if scron:                                   # (round the show's init and stop, and with the lines on
+            busy_ws += [(SCREEN_AT2, SCREEN_END2,               # its frame: the tune playing)
+                         f"-screenon's code (${SCREEN_AT2:04X}-${SCREEN_END2 - 1:04X}): leave -screenon out"),
+                        (SCREEN_AT, CHAIN_AT, f"-screenon's code (${SCREEN_AT:04X}-${CHAIN_AT - 1:04X}):"
+                                              " leave -screenon out")]
         if o.get('then'):                           # (the switch runs every frame, the tune playing)
             busy_ws.append((CHAIN_AT, 0x400, f"the chain's switch (${CHAIN_AT:04X}-$03FF, with -then)"))
         for i, (lo, hi) in enumerate(mus['claims']):
@@ -1618,7 +1917,7 @@ def _master(prg, tap, o, quiet, staged):
         import io
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             org, gdata, labs = B.assemble(os.path.join(ROOT, 'modules', 'show', 'show.asm'),
-                                          'module_show_placed', {'showbase': base})
+                                          subst={'showbase': base})
         game.update(addr=org, data=gdata, end=org + len(gdata), claim=labs['modend'],
                     init=labs['init'], frame=labs['frame'], stop=labs['stop'],
                     claims=[(org, labs['modend'])])
@@ -1752,6 +2051,17 @@ def _master(prg, tap, o, quiet, staged):
         return out
 
     live_blocks, later_blocks = chunks(live), chunks(later)
+    # a tune that writes the KERNAL's variables (where the screen is,
+    # BASIC's memory, the tape's buffer): they load again after it
+    # (SlopLoad 64 does the same: plan.asm's kvback)
+    kernal = kernal_back(mus['claims'][1:], mus['zp']) if mus else []
+    kwords = ' and '.join(f"${a:04X}-${a + len(d) - 1:04X}" for a, d in kernal)
+    if kernal:
+        later_blocks += kernal
+        if not later and (show != 'module' or pic_then) and o.get('wait'):
+            raise Fail(f"-wait: {os.path.basename(o['sid'])} writes the KERNAL's variables at {kwords},"
+                       " which load again once the show has gone: there"
+                       " is nothing left to wait on. Leave -wait out")
     if later and (show != 'module' or pic_then) and o.get('wait'):
         lo, hi = later[0]
         raise Fail(f"-wait: the program's ${lo:04X}-${hi - 1:04X} loads where the show is (its picture, music or"
@@ -1819,10 +2129,12 @@ def _master(prg, tap, o, quiet, staged):
         put('bflat', scol, at=1)                  # one: ldx #colour)
     nomotor_auto = bool(o.get('nomotor') and later_blocks and not o['autorun'])
     if nomotor_auto and (o.get('wait') or o.get('waitgame')):
-        lo, hi = later[0]
+        lo, hi = later[0] if later else (0, 1)
         w = '-wait' if o.get('wait') else '-waitgame'
-        raise Fail(f"{w} and -nomotor: the program's ${lo:04X}-${hi - 1:04X} loads into the module's memory"
-                   " after it, and with a player the C64 can't stop the module must end the moment the rest"
+        raise Fail(f"{w} and -nomotor: " + (f"the program's ${lo:04X}-${hi - 1:04X} loads into the module's memory"
+                                            " after it" if later else f"the KERNAL's variables ({kwords}), which"
+                                            " the tune writes, load again after it")
+                   + ", and with a player the C64 can't stop the module must end the moment the rest"
                    f" is in: there is nothing to wait on. Leave {w} out")
     if nomotor_auto:
         o['autorun'] = True                       # nothing can stop the player
@@ -1857,7 +2169,7 @@ def _master(prg, tap, o, quiet, staged):
         if game:
             cy = core[cs['cycle'] - 0x0400]
             wrap = bool(o.get('showstripes')) and show != 'music'    # (the lines back after a module's
-            scr = screen_switch(cs, sym('stage1')['s1lo'],          # first frame: scframe)
+            scr = screen_switch(cs,                              # first frame: scframe)
                                 early['init'] if early else game['init'], game['init'],
                                 shim['cframe'] if shim else game['frame'],
                                 shim['cstop'] if shim else game['stop'],
@@ -1909,12 +2221,7 @@ def _master(prg, tap, o, quiet, staged):
     header += bytes([0x20]) * (192 - len(header))
     assert len(header) == 192
 
-    table = None
-    if o.get('precomp'):
-        try:
-            table = json.load(open(o['precomp']))['precomp']
-        except (ValueError, KeyError, TypeError):
-            raise Fail(f"{o['precomp']}: not a deck's file (slopload.py -analyse dump.tap -out deck.json makes one)")
+    table = deck_table(o.get('precomp'))
 
     def enc(classes, h, m=4):
         return R.apply_precomp(classes, h, table, m)
@@ -2083,9 +2390,9 @@ def _master(prg, tap, o, quiet, staged):
     elif ext in ('.wav', '.mp3'):
         back = write_sound(staged, pulses, o)
         if len(back) != len(pulses):
-            raise Fail(f"{tap}: read back, the sound has {len(back) - len(pulses):+d} edges against"
+            raise Fail(f"{tap}: read back, the sound has {len(back)} edges against"
                        f" the tape's {len(pulses)}: too much lost in it ("
-                       + ("raise -bitrate; 192 or more suits every speed)" if ext == '.mp3' else
+                       + ("raise -bitrate; 192 or more suits every speed)" if sound_raise(tap, o) == '-bitrate' else
                           "raise -rate; 44100 suits every speed)"))
     else:
         T.tap_write(staged, pulses, hires=o.get('hires', False))
@@ -2111,10 +2418,22 @@ def _master(prg, tap, o, quiet, staged):
         for i, b in enumerate(sd):
             if mem.get(sa + i) != b:
                 raise Fail(f"self-check failed: program byte ${sa + i:04X} differs")
+    if tap is not None:
+        # ... and what that leaves out of the file made, as a tape side's
+        # programs are checked (check_recording): the KERNAL file's two
+        # copies of its header and of the loader, and with -align SlopLoad
+        # ALIGN whole (1.0-rc16 and before read ALIGN back only before the
+        # file was written: a deck correction that left it unreadable in a
+        # .tap's 8-cycle steps was refused as a side and made as one tape)
+        rec = [max(8, round(v)) for v in back[:rom_end]]
+        if aligned:
+            check_recording(tap, 'ALIGN', rec[:aligned['first']], aligned['check'])
+        check_kernal(tap, name_shown(name), rec[len(pre) if aligned else 0:], bytes(header), bytes(block))
     if ext in ('.wav', '.mp3'):
         sound_report = sound_check(tap, pulses, back, spans, o)
     if quiet:
         return dict(pulses=pulses, spans=spans, name=name_shown(name), addr=maddr, end=mend,
+                    check=(bytes(header), bytes(block), pages, block_contents(got)),
                     seconds=sum(pulses) / T.PAL_HZ, trailer=TRAILER_PULSES,
                     sets={(r[5], r[8]) for r in report} | {(h_boot, 4), (h_core, 4)}
                     | ({(h_dark, 4)} if levels else set()),
@@ -2124,7 +2443,7 @@ def _master(prg, tap, o, quiet, staged):
     sec = lambda c: c / T.PAL_HZ
     blocks = lambda n: -(-n // 254)                  # CBM disk blocks, 254 bytes each
     nlive = sum(len(d) for _, d in live_blocks)
-    nlater = sum(len(d) for _, d in later_blocks)
+    nlater = sum(len(d) for _, d in later_blocks) - sum(len(d) for _, d in kernal)
     how = 'RUN' if run else f"JMP ${o['start']:04X} with $01=${o['status']:02X}"
     cut = len(petscii_codes(name)) > 16
     print(f"{os.path.basename(tap)}: \"{name_shown(name)}\"{' (the name cut to 16)' if cut else ''}  program ${maddr:04X}-${mend - 1:04X}"
@@ -2143,7 +2462,10 @@ def _master(prg, tap, o, quiet, staged):
     if game:
         nb_live = blocks(nlive + 2) if nlive else 0     # (as header +26: the load address with them)
         print(f"  {nb_live} blocks load while {what}"
-              + (f", {blocks(nall + 2) - nb_live} after (they fall in its memory)" if nlater else ""))
+              + (f", {max(1, blocks(nall + 2) - nb_live)} after (they fall in its memory)" if nlater else ""))
+        if kernal:
+            print(f"  the tune writes the KERNAL's variables: {kwords} load after it, as a C64 just switched on has"
+                  " them")
         if early:
             print(f"  the music first: SlopLoad's player (the show module) ${early['addr']:04X}-"
                   f"${early['claim'] - 1:04X} starts the tune as soon as it's in, the screen off, while"
@@ -2238,8 +2560,10 @@ def _master(prg, tap, o, quiet, staged):
             print(f"  music: \"{mus['label']}\" ${mus['addr']:04X}-${mus['addr'] + len(mus['data']) - 1:04X}"
                   f" ({len(mus['data'])} bytes{ws}{mv}), init ${mus['init']:04X}, play ${mus['play']:04X},"
                   f" {hz:.1f} play calls a second, up to"
-                  f" {mus['play_cycles']} cycles each" + (f"; {len(mus['sid']['patched'])} stores taken out"
-                                                            if mus['sid'] and mus['sid']['patched'] else ""))
+                  f" {mus['play_cycles']} cycles each" + patched_words(mus['sid']))
+            if mus['sid'] and mus['sid'].get('unset'):
+                import sidstrip
+                print(f"  note: the tune: {sidstrip.UNSET}")
     sets = lambda ss: ', '.join(f"{m}h={m * h}" for h, m in ss)
     if screen_on:
         capped = speed_h(o['speed']) + jit > H_MAX
@@ -2322,11 +2646,12 @@ def _master(prg, tap, o, quiet, staged):
         print(sound_report)
     if aligned:
         print(align_says(aligned))
+    part = "part of the program loads" if nlater else "the KERNAL's variables load"
     if later_blocks and o['autorun'] and nomotor_auto:
-        print("  -nomotor: part of the program loads after the module, so the module ends as soon"
+        print(f"  -nomotor: {part} after the module, so the module ends as soon"
               " as the rest has loaded")
     elif later_blocks and not o['autorun'] and ext in ('.wav', '.mp3'):
-        print("  note: part of the program loads after the module, and the loader stops the motor"
+        print(f"  note: {part} after the module, and the loader stops the motor"
               " while the player finishes. A CD or MP3 player can't be stopped: use -nomotor")
     return pulses
 
@@ -2371,7 +2696,7 @@ def stripe_fx(spec):
 
     def colour(v, what):
         try:
-            c = int(v, 0)
+            c = whole(v)
         except ValueError:
             c = -1
         if not 0 <= c <= 15:
@@ -2434,7 +2759,7 @@ def stripe_table(spec):
         cols = STRIPES[spec]
     else:
         try:
-            cols = [int(c) for c in spec.split(',')]
+            cols = [whole(c, hexes=False) for c in spec.split(',')]
         except ValueError:
             raise Fail(f"-stripes: a style ({', '.join(STRIPES)}) or colours like 6,14")
         if not cols or len(cols) > 12 or any(not 0 <= c < 16 for c in cols):
@@ -2483,7 +2808,7 @@ def load_sprites(path, o):
     try:
         d = open(path, 'rb').read()
     except OSError as ex:
-        raise Fail(f"{path}: {ex}")
+        raise Fail(f"{path}: {ex.strerror or ex}")
     sizes = {63: 1, 64: 1, 126: 2, 127: 2, 128: 2}
     if len(d) in sizes:
         body = d
@@ -2502,7 +2827,7 @@ def load_sprites(path, o):
 
     def pair(k, v, lo, hi, what):
         try:
-            a, b = (int(x, 0) for x in str(v).split(','))
+            a, b = (whole(x) for x in str(v).split(','))
         except ValueError:
             raise Fail(f"-{k} takes {what}")
         if not (lo[0] <= a <= hi[0] and lo[1] <= b <= hi[1]):
@@ -2516,7 +2841,7 @@ def load_sprites(path, o):
     cols = [1]
     if o.get('spritecolours'):
         try:
-            cols = [int(c, 0) for c in str(o['spritecolours']).split(',')]
+            cols = [whole(c) for c in str(o['spritecolours']).split(',')]
         except ValueError:
             cols = []
         if not 1 <= len(cols) <= 32 or any(not 0 <= c <= 15 for c in cols):
@@ -2525,7 +2850,7 @@ def load_sprites(path, o):
     speed = 2
     if o.get('spritespeed') is not None:
         try:
-            speed = int(o['spritespeed'], 0)
+            speed = whole(o['spritespeed'])
         except ValueError:
             speed = 0
         if not 1 <= speed <= 255:
@@ -2555,21 +2880,6 @@ def load_sprites(path, o):
                 speed=speed, mc=bool(o.get('spritemc')), big=big)
 
 
-def load_koala(path):
-    """a Koala Painter picture (10003 bytes: load address, 8000 bitmap,
-    1000 screen, 1000 colour, background) as the show module's parts:
-    screen $cc00, colours straight into colour ram, bitmap $e000"""
-    d = open(path, 'rb').read()
-    if len(d) in (10003, 10002):
-        d = d[2:]
-    if len(d) not in (10001, 10000):
-        raise Fail(f"{path}: not a Koala picture ({len(d)} bytes; 10003 with its load address)")
-    bitmap, screen, colour = d[:8000], d[8000:9000], d[9000:10000]
-    bg = d[10000] & 15 if len(d) > 10000 else 0
-    return dict(path=path, kind='koala', bg=bg, bitmap=bitmap, screen=screen, colour=colour, bank=3,
-                parts=[(0xcc00, screen, False), (0xd800, colour, True), (0xe000, bitmap, False)])
-
-
 PAL_FPS = 985248 / (63 * 312)
 
 
@@ -2579,10 +2889,8 @@ def tune_share(mus, pic=False):
     play calls a frame (x 256, the most of PAL's and NTSC's) x the
     longest call x 1.3, plus 900, out of an NTSC frame (less a picture's
     bad lines)"""
-    calls256 = max(312 * 64 * 256 // mus['per_pal'], 263 * 64 * 256 // mus['per_ntsc'])
-    avail = 263 * 65 - (1000 if pic else 0)
-    need = mus['play_cycles'] * calls256 * 13 // 2560 + 900
-    return min(85, 100 * (avail - need) // avail if need < avail else 0), calls256
+    import sidstrip as SS
+    return SS.share(mus['per_pal'], mus['per_ntsc'], mus['play_cycles'], pic)
 
 
 def music_stage(mus, avoid, song, lit=False):
@@ -2599,8 +2907,7 @@ def music_stage(mus, avoid, song, lit=False):
 
     def asm(base):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return B.assemble(os.path.join(ROOT, 'modules', 'show', 'show.asm'), 'module_show_stage',
-                              {'showbase': base})
+            return B.assemble(os.path.join(ROOT, 'modules', 'show', 'show.asm'), subst={'showbase': base})
     org, data, labs = asm(0xca00)
     mlen = labs['modend'] - org
     banned = [(lo, hi) for lo, hi, _ in LOADER_RANGES] + list(avoid) + [(0xd000, 0xe000)]
@@ -2668,20 +2975,29 @@ def sound_check(path, pulses, back, spans, o):
         if worst is None or e / allow > worst[0] / worst[1]:
             worst = (e, allow, ph)
     e, allow, ph = worst
-    how = f"MP3 {o.get('bitrate') or MP3_BITRATE} kbit/s" if path.lower().endswith('.mp3') else "WAV"
+    how = f"MP3 {o.get('made') or o.get('bitrate') or MP3_BITRATE} kbit/s" if path.lower().endswith('.mp3') else "WAV"
     if e >= allow / 2:
         raise Fail(f"{path}: the sound moves edges by {e:.1f} cycles, too close to the"
-                   f" +-{allow} the tape allows: use a lower -speed or a higher -bitrate")
+                   f" +-{allow} the tape allows: use a lower -speed or a higher {sound_raise(path, o)}")
     return (f"  sound: {how}, {o.get('rate') or 44100} Hz{', inverted' if o.get('invert') else ''};"
             f" read back, the edges moved at most {e:.1f} cycles; the block that allows"
             f" least takes +-{allow} ({ph})")
 
 
-def write_sound(path, pulses, o):
+def sound_raise(path, o):
+    """what to raise when too much is lost in a sound: its rate where
+    that is what is short (an MP3's bitrate is held down by it too)"""
+    import audio as A
+    return '-bitrate' if path.lower().endswith('.mp3') and (o.get('rate') or A.RATE) >= A.RATE else '-rate'
+
+
+def write_sound(path, pulses, o, with_duration=False):
     """the tape as a .wav or .mp3 (tools/audio.py); returns the pulses
-    read back from the file written"""
+    read back from the file written and optionally its decoded duration"""
     import audio as A
     rate = o.get('rate') or A.RATE
+    if path.lower().endswith('.mp3') and A.mp3_rate(rate):
+        raise Fail(A.mp3_rate(rate))
     samples = A.synth(pulses, rate, invert=o.get('invert', False))
     if path.lower().endswith('.mp3'):
         with tempfile.TemporaryDirectory() as d:
@@ -2693,70 +3009,182 @@ def write_sound(path, pulses, o):
                 if os.path.isfile(path) and not os.path.getsize(path):
                     os.remove(path)                 # (the encoder's empty file)
                 raise Fail(f"MP3 encoding needs GStreamer with lamemp3enc: {ex}")
+            o['made'] = A.mp3_bitrate(path)         # (the nearest the format has at this rate)
     else:
         A.write_wav(path, samples, rate)
     r, s = A.read_audio(path)
-    if o.get('invert'):
-        s = [-v for v in s]
-    return A.pulses_from_audio(s, r)
+    back = A.pulses_from_audio(s, r, invert=o.get('invert', False))
+    return (back, len(s) / r) if with_duration else back
 
 
-def read_pulses(path):
-    """a .tap's pulses, or a sound file's (its falling edges)"""
+def read_pulses(path, invert=False, score=None, how=None):
+    """Read a TAP, or choose the audio polarity with the strongest evidence.
+    A caller can supply a calibration score instead of KERNAL block lengths.
+    how: a dict that is told what was done (swapped: the sound was read
+    with its polarity swapped). Both ways are read from the one set of
+    samples (audio.pulses_either: 1.0-rc16 made a swapped copy of them,
+    a gigabyte of Python numbers for eight minutes of sound)"""
+    if invert and path.lower().endswith('.tap'):
+        raise Fail("-invert goes with a .wav or .mp3")
     if path.lower().endswith('.tap'):
         try:
-            return T.tap_read(path)
+            return T.tap_either(path, score)
         except ValueError as ex:
             raise Fail(str(ex)) from ex
     if not path.lower().endswith(('.wav', '.mp3')):
         raise Fail(f"{path}: a tape is a .tap, a .wav or an .mp3")
     import audio as A
     try:
-        r, s = A.read_audio(path)
+        r, s = A.read_channels(path)
     except (RuntimeError, ValueError) as ex:
         raise Fail(f"{path}: can't read it as sound ({ex})")
-    return [max(8, round(v)) for v in A.pulses_from_audio(s, r)]
+    pulses, swapped = A.pulses_either(s, r, True if invert else None, score)
+    if how is not None:
+        how['swapped'] = swapped
+    return pulses
+
+
+SWAPPED = "  (the sound read with its polarity swapped: made with -invert, or turned over by what recorded it)"
+
+
+def s1_pages(stage):
+    """the core's pages, as the stage 1 block on a tape gives them (None:
+    not known from it): the byte after its class table, wherever the
+    release that made the tape had it (the table's 0s: 5, or 4 since 1.0-rc25)"""
+    stage = bytes(stage or b'')
+    at = stage.find(bytes([3, 3, 3, 2, 2, 1, 1, 0, 0, 0, 0]))
+    after = stage[at + 11:].lstrip(b'\0') if at >= 0 else b''
+    return after[0] if after else None
 
 
 def tape_programs(path, pulses, rom):
-    """Pair each KERNAL header with its own stage 1 and turbo blocks."""
+    """Pair each KERNAL header with its own stage 1 and turbo blocks, on
+    a tape as slopload.py made it: four KERNAL blocks a program, or it is
+    refused (tape_files reads a damaged one)."""
     if len(rom) % 4:
         raise Fail(f"{path}: {len(rom)} KERNAL blocks, not four a program (a header and a loader, each twice):"
                    " not a tape slopload.py made, or one cut short")
-    try:
-        ss = sym('stage1')
-        offset = ss['s1_pages'] - ss['s1lo']
-    except (OSError, ValueError, KeyError):
-        offset = None
     for i in range(0, len(rom), 4):
-        hdr = rom[i][2][9:]
-        if len(hdr) < 21:
-            raise Fail(f"{path}: short KERNAL header")
-        stage = rom[i + 2][2][9:]
-        pages = stage[offset] if offset is not None and offset < len(stage) else 3
+        group = rom[i:i + 4]
+        files = T.rom_files(pulses, group)
+        if len(files) == 1 and files[0]['conflict']:
+            raise Fail(f"{path}: KERNAL copies disagree in program {i // 4 + 1}")
+        if len(files) == 1 and files[0]['header'] and files[0]['data'] is None and len(files[0]['unlike']) == 2:
+            # (rom_files leaves a data block out that isn't as long as the header says)
+            raise Fail(f"{path}: KERNAL header doesn't match loader in program {i // 4 + 1}")
+        if len(files) != 1 or files[0]['wrong']:
+            raise Fail(f"{path}: damaged KERNAL blocks in program {i // 4 + 1}")
+        if group[2][2][9:] != group[3][2][9:]:
+            raise Fail(f"{path}: KERNAL copies disagree in program {i // 4 + 1}")
+        hdr = files[0]['header']
+        size = (hdr[3] | hdr[4] << 8) - (hdr[1] | hdr[2] << 8)
+        if hdr[0] not in (1, 3) or size != len(files[0]['data']):
+            raise Fail(f"{path}: KERNAL header doesn't match loader in program {i // 4 + 1}")
+        pages = s1_pages(files[0]['data'])
         limit = rom[i + 4][0] if i + 4 < len(rom) else len(pulses)
-        yield hdr, T.decode_turbo(pulses[:limit], rom[i + 3][1], pages)
+        yield hdr, T.decode_turbo(pulses[:limit], rom[i + 3][1], 3 if pages is None else pages)
 
 
-def info(path):
-    p = read_pulses(path)
+def level_files(pulses, i):
+    """the level loader's files (-levels) on a tape from pulse i on, each
+    read at its own pilot's speed (level_classes; the files' h isn't
+    written on the tape): [(number, address, data, its check right and no
+    gap in it, a gap in it)]. One with a gap in its header, or whose
+    header says it has no bytes or less than none, is damaged, whatever its
+    check says: listed with no data, and what comes after it is looked
+    through for the next"""
+    out, n = [], len(pulses)
+    run = total = 0
+    while i < n:
+        p = pulses[i]
+        if run >= 80 and 2.1 < p * run / total < 2.9:
+            h = total / run / 4
+
+            def read(at, count):
+                cl = [level_class(q, h) for q in pulses[at:at + 4 * count]]
+                return bytes(cl[k] << 6 | cl[k + 1] << 4 | cl[k + 2] << 2 | cl[k + 3] for k in range(0, len(cl) - 3, 4))
+            hdr = read(i + 1, 9)
+            if len(hdr) == 9 and hdr[0] == LEVEL_MAGIC and T.xor_all(hdr) == LEVEL_SEED:
+                ln = (hdr[5] - (1 if hdr[4] else 0)) * 256 + hdr[4]
+                gap = level_gap(pulses[i + 1:i + 37], h)
+                body = read(i + 37, ln + 1) if ln > 0 and not gap else b''
+                data = bytes(b ^ hdr[6] for b in body[:max(0, ln)])
+                gap = gap or level_gap(pulses[i + 37:i + 37 + 4 * len(body)], h)
+                out.append((hdr[1], hdr[2] | hdr[3] << 8, data, body != b'' and len(body) == ln + 1
+                            and T.xor_all(data) == body[ln] and not gap, gap))
+                i += 37 + 4 * len(body)
+                run = total = 0
+                continue
+        if run and not 0.8 < p * run / total < 1.25 or p <= 0:
+            run = total = 0
+        if p > 0:
+            run, total = run + 1, total + p
+        i += 1
+    return out
+
+
+def tape_files(pulses, rom):
+    """the programs on a tape that may be damaged, or a dump begun late or
+    cut short: taplib's rom_files (a KERNAL file each: header, data,
+    wrong), each with blocks, the turbo blocks after it. Where no copy of
+    a program's loader says how long its core is, the length whose check
+    holds is taken (another program's on the tape tried first)."""
+    files = T.rom_files(pulses, rom)
+    known = [n for n in (s1_pages(f['data']) for f in files) if n is not None]
+    for f, after in zip(files, files[1:] + [None]):
+        part = pulses[:after['first']] if after else pulses
+        pages = s1_pages(f['data'])
+        if pages is None:
+            for n in dict.fromkeys(known + list(range(1, 17))):
+                core = T.decode_turbo(part[:f['end'] + 65536], f['end'], n)     # (the core alone)
+                if core and core[0]['ok']:
+                    pages = n
+                    break
+        f['blocks'] = T.decode_turbo(part, f['end'], 3 if pages is None else pages)
+        f['levels'] = level_files(part, f['blocks'][-1]['pulse']) if f['blocks'] else []
+    return files
+
+
+def info(path, invert=False):
+    how = {}
+    p = read_pulses(path, invert, how=how)
     rom = T.rom_decode(p)
     print(f"{path}: {len(p)} pulses, {sum(p) / T.PAL_HZ:.1f} s")
+    if how.get('swapped'):
+        print(SWAPPED)
     if not rom:
         print("  no KERNAL blocks found")
         return
-    for hdr, blocks in tape_programs(path, p, rom):
-        name = bytes(hdr[5:21]).decode('latin-1')
-        print(f'  KERNAL file "{name.rstrip()}" type {hdr[0]}  '
-              f'${hdr[1] | hdr[2] << 8:04X}-${(hdr[3] | hdr[4] << 8) - 1:04X}')
-        for g in blocks:
+    for f in tape_files(p, rom):
+        hdr = f['header']
+        if hdr:
+            print(f'  KERNAL file "{codes_shown(hdr[5:21])}" type {hdr[0]}  '
+                  f'${hdr[1] | hdr[2] << 8:04X}-${(hdr[3] | hdr[4] << 8) - 1:04X}')
+        else:
+            print("  KERNAL file, its name not known")
+        for w in f['wrong']:
+            print(f"    {w.replace('its data block', 'its loader (the data block)')}")
+        for g in f['blocks']:
+            says = block_state(g['data'], g['ok'], g['gap'])
             if g['kind'] == 'core':
-                print(f"  core   ${g['addr']:04X}-${g['addr'] + len(g['data']) - 1:04X}"
-                      f"  period {g['period']}  {'ok' if g['ok'] else 'BAD CHECK'}")
+                print(f"  core   {span(g['addr'], g['data'])}  period {g['period']}  {says}")
             else:
-                print(f"  #{g['seq']:<3d}  ${g['addr']:04X}-${g['addr'] + len(g['data']) - 1:04X}"
+                print(f"  #{g['seq']:<3d}  {span(g['addr'], g['data'])}"
                       f"  key ${g['key']:02X} flags ${g['flags']:02X} progress {g['prog']:3d}"
-                      f"  period {g['period']}  {'ok' if g['ok'] else 'BAD CHECK'}")
+                      f"  period {g['period']}  {says}")
+        for k, a, d, ok, gap in f['levels']:
+            print(f"  for the level loader: file {k}  {span(a, d)} ({len(d)} bytes)  {block_state(d, ok, gap)}")
+
+
+def span(at, data):
+    """a block's addresses, for -info (one with no bytes: where it starts)"""
+    return f"${at:04X}-${at + len(data) - 1:04X}" if data else f"${at:04X}      "
+
+
+def block_state(data, ok, gap):
+    """what the loader makes of a block, for -info"""
+    return ('ok' if ok else 'BAD, A GAP IN IT' if gap and data else 'BAD, A GAP IN ITS HEADER' if gap else
+            'BAD CHECK' if data else 'BAD, NO BYTES OF IT')
 
 
 def pulse_sets(h_min, pmin):
@@ -2788,6 +3216,12 @@ def game_sets(n, jit):
 
 def boot_sets(n):
     return pulse_sets(boot_hmin(n), PMIN_BOOT)
+
+
+def jitter_given(o):
+    """-jitter N, or the default (0 is a number given: DECK-CHECK's line 5
+    takes it so, and here it was taken for none given)"""
+    return GAME_JITTER_DEFAULT if o.get('jitter') is None else o['jitter']
 
 
 def cal_sets(jit):
@@ -2901,16 +3335,30 @@ def choose_coding(data, sets, share):
 
 
 def analyse_cmd(path, o):
-    jit0 = o.get('jitter') or GAME_JITTER_DEFAULT
-    res = R.analyse(read_pulses(path), cal_sets(jit0))
-    if path.lower().endswith('.tap') and open(path, 'rb').read(13)[12:13] == b'\x02':
-        other = R.analyse(T.tap_read(path, phase=1), cal_sets(jit0))     # half-waves paired the other way
-        if len(other['sections']) > len(res['sections']):
-            res = other
+    if o.get('out'):
+        dest = output_destination(o['out'], [path])
+    jit0 = jitter_given(o)
+    sets = cal_sets(jit0)
+
+    read = {}                           # (each way's analysis, kept: the one chosen isn't made again)
+
+    def evidence(p):
+        read[id(p)] = R.analyse(p, sets)
+        return sum(len(R.CAL_MARKER) + R.CAL_SYMBOLS - s['errors'] for s in read[id(p)]['sections'])
+
+    how = {}
+    pulses = read_pulses(path, o.get('invert'), evidence, how)
+    res = read.pop(id(pulses), None) or R.analyse(pulses, sets)
+    read.clear()
     if not res['sections']:
-        raise Fail(f"{path}: no calibration sections found (is it a dump of -calibrate's tape?)")
-    jit = o.get('jitter') or GAME_JITTER_DEFAULT    # (no module goes with -analyse: -jitter N, or the default)
+        raise Fail(f"{path}: no calibration sections found (is it a dump of -calibrate's tape?"
+                   + (" There are blocks of pulses, but not its pulses: another tape, or a sound file made a"
+                      " .tap with its polarity swapped: audio.py's -invert reads it the other way)"
+                      if res['nonsense'] else ")"))
+    jit = jit0                          # (no module goes with -analyse: -jitter N, or the default)
     print(f"{path}: {len(res['sections'])} of {len(cal_sets(jit0))} pulse sets found")
+    if how.get('swapped'):
+        print(SWAPPED)
     print("    h m  deck speed   wow    flutter  margin (raw / precomp)  misread pulses")
     for s in res['sections']:
         print(f"  {s['h_nominal']:3d} {s['m']}   {s['deck_speed'] * 100:6.2f}%  +-{s['wow'] * 100:4.2f}%"
@@ -2924,7 +3372,9 @@ def analyse_cmd(path, o):
     print(f"  (fastest speed whose worst pulse leaves 15% of h after {jit} cycles of module"
           " jitter, or 8 with the screen off)")
     if o.get('out'):
-        json.dump({'deck': res, 'precomp': R.precomp_table(res)}, open(o['out'], 'w'), indent=1)
+        with staged_output(o['out'], dest) as staged:
+            with open(staged, 'w') as profile:
+                json.dump({'deck': res, 'precomp': R.precomp_table(res)}, profile, indent=1)
         print(f"  wrote {o['out']}: use -precomp {o['out']} when mastering")
     return 0
 
@@ -2932,30 +3382,129 @@ def analyse_cmd(path, o):
 def side_seconds(o):
     """a side's usable seconds from -tape CNN or -side MM:SS, less -margin;
     None: no limit"""
+    try:
+        margin = decimal(o.get('margin', 10))
+    except ValueError:
+        raise Fail(f"-margin {o['margin']}: seconds")
+    if not math.isfinite(margin) or margin < 0:
+        raise Fail("-margin needs a finite, non-negative number of seconds")
+    for key in ('side', 'tape'):
+        if key in o and o[key] is not None and not str(o[key]).strip():
+            raise Fail(f"-{key} needs a length")
     if o.get('tape') and o.get('side'):
         raise Fail("-tape and -side: one or the other")
     if o.get('tape'):
         t = str(o['tape']).upper().lstrip('C')
-        if not t.isdigit() or int(t) < 2:
+        try:
+            full = int(t) * 60 / 2
+        except (ValueError, OverflowError):
+            full = 0
+        if not (t.isascii() and t.isdigit()) or full < 60:
             raise Fail(f"-tape {o['tape']}: a cassette's length, such as C60 or C90")
-        full = int(t) * 60 / 2
     elif o.get('side'):
         try:
-            parts = [float(x) for x in str(o['side']).split(':')]
+            parts = [decimal(x) for x in str(o['side']).split(':')]
         except ValueError:
             raise Fail(f"-side {o['side']}: minutes, or MM:SS")
-        if len(parts) > 2:
+        if (len(parts) > 2 or any(not math.isfinite(x) or x < 0 for x in parts)
+                or len(parts) == 2 and parts[1] >= 60):
             raise Fail(f"-side {o['side']}: minutes, or MM:SS")
         full = parts[0] * 60 + (parts[1] if len(parts) == 2 else 0)
+        if not math.isfinite(full):
+            raise Fail(f"-side {o['side']}: minutes, or MM:SS")
     else:
         return None
-    try:
-        margin = float(o.get('margin', 10))
-    except ValueError:
-        raise Fail(f"-margin {o['margin']}: seconds")
     if full - margin <= 0:
         raise Fail("no time left on a side after -margin")
     return full - margin
+
+
+def block_contents(blocks):
+    """Compare all decoded fields except the measured timing and pulse offset."""
+    return [{k: v for k, v in b.items() if k not in ('period', 'pulse')} for b in blocks]
+
+
+def check_kernal(path, name, recorded, header, loader):
+    """a program's KERNAL file as recorded: its header and the loader,
+    both copies of each, whole and as made. Returns the blocks found"""
+    rom = T.rom_decode(recorded)
+    if len(rom) != 4 or any(T.rom_copy(b) != i % 2 or bytes(b[9:-1]) != data
+                            for i, ((_, _, b), data) in enumerate(zip(rom, (header, header, loader, loader)))):
+        raise Fail(f"{path}: {name}: self-check failed reading the KERNAL file")
+    return rom
+
+
+def check_recording(path, name, recorded, check):
+    header, loader, pages, expected = check
+    rom = check_kernal(path, name, recorded, header, loader)
+    got = T.decode_turbo(recorded, rom[-1][1], pages)
+    if block_contents(got) != expected:
+        raise Fail(f"{path}: {name}: self-check failed reading the recorded loader or program")
+
+
+def clock(seconds):
+    """M:SS.S, to the tenth (rounded first: 119.97 s was said as 1:60.0)"""
+    tenths = round(seconds * 10)
+    return f"{tenths // 600}:{tenths % 600 / 10:04.1f}"
+
+
+@contextmanager
+def staged_sides(names, destinations):
+    """Stage on each target filesystem. Save existing files until every
+    replacement succeeds. A pipe or device can only be a single output."""
+    if len(names) == 1:
+        with staged_output(names[0], destinations[0]) as tmp:
+            yield {names[0]: tmp}
+        return
+
+    staged, backups, installed = {}, {}, []
+    keep = set()
+
+    def cleanup(folder):
+        if folder not in keep:
+            shutil.rmtree(folder)
+
+    with contextlib.ExitStack() as stack:
+        for path, dest in zip(names, destinations):
+            if os.path.exists(dest) and not os.path.isfile(dest):
+                raise Fail(f"{path}: multiple sides need regular files")
+            try:
+                folder = tempfile.mkdtemp(dir=os.path.dirname(dest))
+                stack.callback(cleanup, folder)
+            except OSError as ex:
+                raise Fail(f"{path}: {ex.strerror or ex}")
+            staged[path] = os.path.join(folder, os.path.basename(path))
+        yield staged
+        try:
+            for path, dest in zip(names, destinations):
+                if os.path.isfile(dest):
+                    backup = staged[path] + '.old'
+                    try:
+                        os.link(dest, backup)
+                    except OSError:
+                        shutil.copy2(dest, backup)
+                    backups[dest] = backup
+                    os.chmod(staged[path], os.stat(dest).st_mode & 0o7777)
+            for path, dest in zip(names, destinations):
+                os.replace(staged[path], dest)
+                installed.append(dest)
+        except OSError as ex:
+            errors = []
+            for target in reversed(installed):
+                try:
+                    if target in backups:
+                        os.replace(backups[target], target)
+                    else:
+                        os.unlink(target)
+                except OSError as undo:
+                    message = f"{target}: {undo}"
+                    if target in backups:
+                        keep.add(os.path.dirname(backups[target]))
+                        message += f" (original saved in {backups[target]})"
+                    errors.append(message)
+            if errors:
+                raise Fail(f"{path}: {ex}; rollback failed: {', '.join(errors)}")
+            raise Fail(f"{path}: {ex.strerror or ex}") from ex
 
 
 def tapeside(out, inputs, o):
@@ -2975,8 +3524,11 @@ def tapeside(out, inputs, o):
             files.append(x)
         else:
             raise Fail(f"{x}: no such file or folder")
-    seen = set()
-    files = [f for f in files if not (os.path.abspath(f) in seen or seen.add(os.path.abspath(f)))]
+    unique = {}
+    for f in files:
+        # Distinct PRG names may link to the same file and supply different titles.
+        unique.setdefault((os.path.realpath(os.path.dirname(f)), os.path.basename(f)), f)
+    files = list(unique.values())
     if not files:
         raise Fail("-tapeside: no .prg files")
     if o.get('random'):
@@ -2996,82 +3548,168 @@ def tapeside(out, inputs, o):
                        " start with RUN (master it on its own tape with -start)")
         r = master(f, None, po, quiet=True)
         r['path'] = f
-        if limit is not None and r['seconds'] > limit:
-            raise Fail(f"{f}: {r['seconds']:.0f} s, longer than a side ({limit:.0f} s after the margin)")
         parts.append(r)
-    # the trailer only after the last program on a side: before the next
-    # one its KERNAL leader ends the last pulse, and a LOAD started in a
-    # trailer of pulses shorter than the KERNAL's (304 cycles at speed 0)
-    # can crash its tape interrupt
-    for r in parts:
-        r['bare'] = r['pulses'][:len(r['pulses']) - r['trailer']]
-        r['bare_s'] = sum(r['bare']) / T.PAL_HZ
-    # onto sides: each program on the first side with room for it
-    room = limit
-    if o.get('align') is not None and limit is not None:    # (each side's alignment section takes its time)
-        a0 = align_part(o, set().union(*(r['sets'] for r in parts)))[1]
-        room = limit - (a0['boot'] + a0['signal'] + ALIGN_GAP)
-        for r in parts:
-            if r['seconds'] > room:
-                raise Fail(f"{r['path']}: {r['seconds']:.0f} s, longer than a side after its alignment section"
-                           f" ({room:.0f} s)")
-    sides = []
-    for r in parts:
-        for sd in sides:
-            if room is None or sum(x['seconds'] for x in sd) + r['seconds'] <= room:
-                sd.append(r)
-                break
-        else:
-            sides.append([r])
-    stem, _ = os.path.splitext(out)
-    names = [out] if len(sides) == 1 else [f"{stem}-{i // 2 + 1}{'AB'[i % 2]}{ext}" for i in range(len(sides))]
-    blocks = lambda n: -(-n // 254)
-    if o.get('random'):
-        print("shuffled: " + ', '.join(os.path.basename(r['path']) for r in parts))
-    for i, (sd, path) in enumerate(zip(sides, names)):
-        pulses = []
-        spans = []
-        for k, r in enumerate(sd):
-            base = len(pulses)
-            pulses += r['pulses'] if k == len(sd) - 1 else r['bare']
-            spans += [(a + base, b + base, h, f"{r['name']}: {ph}", jb) for a, b, h, ph, jb in r['spans']]
-        aligned = None
-        if o.get('align') is not None:      # the side's own alignment section, first on it
-            table = None
-            if o.get('precomp'):
-                try:
-                    table = json.load(open(o['precomp']))['precomp']
-                except (ValueError, KeyError, TypeError):
-                    raise Fail(f"{o['precomp']}: not a deck's file")
-            pre, aligned = align_part(o, set().union(*(r['sets'] for r in sd)), table)
-            pulses[:0] = pre
-            spans = [(a + len(pre), b + len(pre), h, ph, jb) for a, b, h, ph, jb in spans]
-        with tape_output(path) as staged:
-            if ext == '.tap':
-                T.tap_write(staged, pulses, hires=o.get('hires', False))
-                if len(T.tap_read(staged)) != len(pulses):
-                    raise Fail(f"{path}: read back, the pulses differ")
-            else:
-                back = write_sound(staged, pulses, o)
-                if len(back) != len(pulses):
-                    raise Fail(f"{path}: read back, the sound has {len(back) - len(pulses):+d} edges against"
-                               f" the tape's {len(pulses)}: too much lost in it (raise -bitrate or -rate)")
-                sound_report = sound_check(path, pulses, back, spans, o)
-        tot = sum(pulses) / T.PAL_HZ
-        where = f"tape {i // 2 + 1} side {'AB'[i % 2]}: " if len(sides) > 1 else ""
-        left = f", {limit - tot:.0f} s of the side's {limit:.0f} left" if limit is not None else ""
-        print(f"{os.path.basename(path)}: {where}{len(sd)} programs, {int(tot // 60)}:{tot % 60:04.1f}{left}")
-        t = 0
-        if aligned:
-            t = aligned['boot'] + aligned['signal'] + ALIGN_GAP
-            print(f"    0:00.0  \"ALIGN\"  the alignment section, {t:.1f} s")
-        for k, r in enumerate(sd):
-            n = r['end'] - r['addr']
-            print(f"  {int(t // 60):3d}:{t % 60:04.1f}  \"{r['name']}\"  ${r['addr']:04X}-${r['end'] - 1:04X}"
-                  f" ({blocks(n + 2)} blocks), {r['seconds']:.1f} s")
-            t += r['seconds'] if k == len(sd) - 1 else r['bare_s']
+
+    def cycles(pulses):
         if ext != '.tap':
-            print(sound_report)
+            return sum(pulses)
+        hires = o.get('hires', False)
+        return sum(T.tap_cycles(c, hires) for c in pulses)
+
+    # Only the last program keeps its trailer. The next KERNAL leader
+    # terminates the preceding pulse on every other program.
+    for r in parts:
+        cut = len(r['pulses']) - r['trailer']
+        r['bare'] = r['pulses'][:cut]
+        r['bare_cycles'] = cycles(r['bare'])
+        r['cycles'] = r['bare_cycles'] + cycles(r['pulses'][cut:])
+        r['seconds'] = r['cycles'] / T.PAL_HZ
+
+    # Plan and write with the same compensated ALIGN signal. Its pulse
+    # set can change when another program joins a side.
+    prefixes = {}
+    table = deck_table(o.get('precomp')) if o.get('align') is not None else None
+
+    def prefix(sd):
+        if o.get('align') is None:
+            return [], None, 0
+        sets = frozenset().union(*(r['sets'] for r in sd))
+        if sets not in prefixes:
+            pre, info = align_part(o, sets, table)
+            prefixes[sets] = pre, info, cycles(pre)
+        return prefixes[sets]
+
+    def duration(sd):
+        pre, _, count = prefix(sd)
+        count += sum(r['bare_cycles'] for r in sd[:-1]) + sd[-1]['cycles']
+        if ext == '.tap':
+            return count / T.PAL_HZ
+        import audio as A
+        rate = o.get('rate') or A.RATE
+        first = (pre or sd[0]['pulses'])[0]
+        return A.sample_count(count, first, rate) / rate
+
+    # Reject only the exact combinations that overran after encoding.
+    # A different side may fit with less padding, even at the same rate.
+    overlong = set()
+
+    def key(sd):
+        return tuple(r['path'] for r in sd)
+
+    def plan():
+        sides = []
+        for r in parts:
+            for sd in sides:
+                if limit is None or (duration(sd + [r]) <= limit and key(sd + [r]) not in overlong):
+                    sd.append(r)
+                    break
+            else:
+                if limit is not None:
+                    needed = duration([r])
+                    if needed > limit:
+                        section = prefix([r])[2] / T.PAL_HZ
+                        raise Fail(f"{r['path']}: {needed:.3f} s"
+                                   + (f" with its alignment section ({section:.3f} s)" if section else "")
+                                   + f", longer than a side ({limit:.3f} s after the margin)")
+                sides.append([r])
+        return sides
+
+    class Over(Exception):
+        """A combination of programs ran over its limit after encoding."""
+
+    stem, _ = os.path.splitext(out)
+    inputs = list(tape_inputs(files, o))
+    blocks = lambda n: -(-n // 254)
+
+    def write(sides, names, destinations):
+        """every side made and checked before the first is written (a
+        side that is refused leaves no half set); each side's lines said
+        when it is in place. Returns the last side's alignment section"""
+        lines = {}
+
+        aligned = None
+        with staged_sides(names, destinations) as staged:
+            for i, (sd, path) in enumerate(zip(sides, names)):
+                pulses = []
+                spans = []
+                for k, r in enumerate(sd):
+                    base = len(pulses)
+                    pulses += r['pulses'] if k == len(sd) - 1 else r['bare']
+                    spans += [(a + base, b + base, h, f"{r['name']}: {ph}", jb) for a, b, h, ph, jb in r['spans']]
+                aligned = None
+                if o.get('align') is not None:      # the side's own alignment section, first on it
+                    pre, aligned, pre_cycles = prefix(sd)
+                    pulses[:0] = pre
+                    spans = [(a + len(pre), b + len(pre), h, ph, jb) for a, b, h, ph, jb in spans]
+                if ext == '.tap':
+                    try:
+                        wrote = T.tap_write(staged[path], pulses, hires=o.get('hires', False))
+                    except OSError as ex:
+                        raise writing_failed(ex, os.path.dirname(staged[path]), path)
+                    back = T.tap_read(staged[path])
+                    tot = sum(back) / T.PAL_HZ
+                    if len(back) != wrote:
+                        raise Fail(f"{path}: read back, the pulses differ")
+                else:
+                    try:
+                        back, tot = write_sound(staged[path], pulses, o, with_duration=True)
+                    except OSError as ex:
+                        raise writing_failed(ex, os.path.dirname(staged[path]), path)
+                    if len(back) != len(pulses):
+                        raise Fail(f"{path}: read back, the sound has {len(back)} edges against"
+                                   f" the tape's {len(pulses)}: too much lost in it (raise {sound_raise(path, o)})")
+                    sound_report = sound_check(path, pulses, back, spans, o)
+                # A codec can pad the final frame. Check the actual file before publishing.
+                if limit is not None and tot > limit:
+                    say = f"{path}: {tot:.3f} s, longer than a side ({limit:.3f} s after the margin)"
+                    if len(sd) == 1:                # (no other plan makes it shorter)
+                        raise Fail(say)
+                    raise Over(key(sd))
+                # Use the final encoded pulses, including the KERNAL and core
+                # outside the spans used for the audio margin check.
+                if ext != '.tap':
+                    back = [max(8, round(v)) for v in back]
+                at = 0
+                if aligned:
+                    check_recording(path, 'ALIGN', back[:aligned['first']], aligned['check'])
+                    at = len(pre)
+                for k, r in enumerate(sd):
+                    end = at + len(r['pulses'] if k == len(sd) - 1 else r['bare'])
+                    check_recording(path, r['name'], back[at:end], r['check'])
+                    at = end
+                where = f"tape {i // 2 + 1} side {'AB'[i % 2]}: " if len(sides) > 1 else ""
+                left = f", {limit - tot:.0f} s of the side's {limit:.0f} left" if limit is not None else ""
+                said = lines[path] = [f"{os.path.basename(path)}: {where}{len(sd)} programs,"
+                                      f" {clock(tot)}{left}"]
+                t = 0
+                if aligned:
+                    t = pre_cycles / T.PAL_HZ
+                    said.append(f"    0:00.0  \"ALIGN\"  the alignment section, {t:.1f} s")
+                for k, r in enumerate(sd):
+                    n = r['end'] - r['addr']
+                    said.append(f"  {clock(t):>8}  \"{r['name']}\"  ${r['addr']:04X}-${r['end'] - 1:04X}"
+                                f" ({blocks(n + 2)} blocks), {r['seconds']:.1f} s")
+                    t += r['seconds'] if k == len(sd) - 1 else r['bare_cycles'] / T.PAL_HZ
+                if ext != '.tap':
+                    said.append(sound_report)
+        for path in names:
+            print('\n'.join(lines[path]))
+        return aligned
+
+    while True:
+        sides = plan()
+        names = [out] if len(sides) == 1 else [f"{stem}-{i // 2 + 1}{'AB'[i % 2]}{ext}" for i in range(len(sides))]
+        # Check all sides before publishing even the first one.
+        destinations = [tape_destination(name, inputs) for name in names]
+        if len(set(destinations)) != len(names):
+            raise Fail("-tapeside: two sides would overwrite the same file")
+        if o.get('random') and not overlong:
+            print("shuffled: " + ', '.join(os.path.basename(r['path']) for r in parts))
+        try:
+            aligned = write(sides, names, destinations)
+            break
+        except Over as over:
+            overlong.add(over.args[0])
     if o.get('align') is not None:
         print(align_says(aligned))
     print(f"  speed {o['speed']}; every program checked by decoding its tape again")
@@ -3087,15 +3725,17 @@ def main(argv):
             return 0
         if o.get('info'):
             check_given(o, 'info')
+            if not pos:
+                raise Fail("usage: slopload.py -info tape.tap (or .wav, .mp3)")
             for p in pos:
-                info(p)
+                info(p, o.get('invert'))
             return 0
         if o.get('mode') == 'calibrate':
             if len(pos) != 1:
                 raise Fail("usage: slopload.py -calibrate out.tap")
             check_given(o, 'calibrate', pos[0])
-            sets = cal_sets(o.get('jitter') or GAME_JITTER_DEFAULT)
-            with tape_output(pos[0]) as staged:
+            sets = cal_sets(jitter_given(o))
+            with staged_output(pos[0], tape_destination(pos[0])) as staged:
                 if pos[0].lower().endswith(('.wav', '.mp3')):
                     p = R.calibration_tap(os.path.join(os.path.dirname(staged), 'cal.tap'), sets)
                     write_sound(staged, p, o)
@@ -3128,7 +3768,8 @@ def main(argv):
         master(pos[0], pos[1], o)
         return 0
     except (Fail, OSError) as ex:
-        print(f"slopload: {ex}", file=sys.stderr)
+        import fileguard
+        print(f"slopload: {fileguard.said(ex)}", file=sys.stderr)
         return 1
 
 

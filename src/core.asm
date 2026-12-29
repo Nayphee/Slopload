@@ -198,11 +198,10 @@ pl_pilot
         bcs plreset             ; class 1 or 2: noise
         lda ld_cal
         beq plreset             ; class 3 before the measurement
-        lda #<pl_dib            ; sync: the header follows, 2 bits a
-        sta pmode+1             ; pulse in the (4 + 2k)h pulse set
-        lda #>pl_dib
-        sta pmode+2
-        ldx #2
+        bit $dd0d               ; sync: timer b's flag cleared, for b_head
+        lda #<pl_dib            ; the header follows, 2 bits a pulse in
+        sta pmode+1             ; the (4 + 2k)h pulse set (pl_dib, pl_pfx and
+        ldx #2                  ; pl_pilot in one page: tools/build.py checks)
         jsr setm
         lda #<b_head
         sta bvec
@@ -220,8 +219,6 @@ pl_pilot
 ; ---- back to looking for a pilot ----
 plreset lda #<pl_pilot
         sta pmode+1
-        lda #>pl_pilot
-        sta pmode+2
         lda #0
         sta ld_pcount
         sta ld_cal
@@ -257,17 +254,21 @@ b_head  ldx hidx
         rti
 @full   lda hchk
         bne plreset             ; bad header: ignore the block
+        lda #2                  ; a gap in it (b_check): its check may fit, and
+        bit $dd0d               ; its address be any. Nothing is stored by it
+        bne @miss
         lda hbuf+6
         cmp ld_seq
         beq @ok
         bcc plreset             ; a block already loaded: skip it
-        lda ld_state            ; a later one: one was missed
+@miss   lda ld_state            ; a later one: one was missed
         ora #$40
         jmp bst
 @ok     lda hbuf
         sta bdst+1
         lda hbuf+1
         sta bdst+2
+        sta ld_pages            ; the page the block starts in
         lda hbuf+2
         sta ld_cnt
         lda hbuf+3
@@ -276,8 +277,6 @@ b_head  ldx hidx
         sta ld_key
         lda hbuf+7
         sta ld_progress
-        lda hbuf+1
-        sta ld_pages            ; the page the block starts in
         lda #0
         sta pfrac
         sta ld_chk
@@ -293,8 +292,6 @@ b_head  ldx hidx
         bvc @d
         lda #<pl_pfx
         sta pmode+1
-        lda #>pl_pfx
-        sta pmode+2
 @d      lda hbuf+5
         and #$08                ; the block touches $d000-$dfff: bank,
         beq @fast
@@ -354,8 +351,19 @@ cycle   = *                     ; -cycle: inc $d020 here (the tool's), the borde
         ldx ld_sx
         rti
 
-; ---- check byte ----
+; ---- check byte, and no gap since the header ----
+; Every edge sets timer b counting down from 11, once: only a pulse of
+; 12 quanta or more lets it run out (the longest is 10), which sets bit 1
+; of $dd0d until that is read. The tape stopped in the block: what came
+; after is noise, and noise fits a check byte one time in 256. (b_head
+; has looked at the header's pulses, from the sync on.)
+; Reading $dd0d also lets go of the nmi line (the RESTORE lock, stage 1's):
+; timer a's next underflow, within a quantum, takes it again, for one nmi
+; to our rti (13 cycles) here, one at the sync and one at the header's end
 b_check cmp ld_chk
+        bne @bad
+        lda #2
+        bit $dd0d
         bne @bad
         inc ld_seq
         lda hbuf+5
@@ -552,16 +560,17 @@ xstub   lda #$37
         sta $01
         ldx #$fb
         txs
-        jsr s1ioi               ; ioinit, then the RESTORE lock off (stage 1's)
         ldx #$1f                ; the KERNAL vectors, by hand: RESTOR
 x_vec   lda $fd30,x             ; also writes its table back onto
         sta $0314,x             ; itself, into the ram under the
         dex                     ; KERNAL at $fd30-$fd4f
         bpl x_vec
+        jsr s1ioi               ; ioinit, then the RESTORE lock off (stage 1's:
+                                ; its nmi vector the KERNAL's again by now)
         jsr $ff81               ; cint
         jsr $e453               ; BASIC vectors
         jsr $e3bf               ; BASIC zero page
-        lda #0
+        sta $9d                 ; (a 0) the KERNAL's messages off, as RUN has them
         sta $c6                 ; empty the keyboard buffer
 x_vt1   lda #$01                ; end of the program (the tool sets it)
         sta $2d

@@ -1,5 +1,1212 @@
 # SlopLoad releases
 
+## 1.0-rc26 (2026-12-29)
+
+Nine faults ChatGPT's review of 1.0-rc25 found. Two of them could load a
+damaged program after the tape was stopped in a block, with no TAPE ERROR
+or after a rewind that looked fine. The tape format is unchanged, but the
+loader is part of the tape: a tape has the first of these once it is made
+again, and one with a tune the next four.
+
+**The loader**
+
+- **A tape stopped in a block's header** could have the rest of the block
+  stored in the wrong place. The error showed, but if that was over a
+  block already in, a short rewind didn't bring that one back. The loader
+  now looks for the stop at the header's end, and stores nothing by a
+  header with one in it. It takes a header that fits by chance (one in
+  256) with a wrong address, so it was rare; every version had it.
+
+**Tunes that passed and could damage a load**
+
+- **A tune that reads `$DD0D`**, CIA 2's interrupt register, took from the
+  loader what 1.0-rc25 finds a stop of the tape by: a stop in a block was
+  back to going unseen one time in 256. Such a read is taken out, as one
+  of `$DC0D` is, and one that can't be is refused.
+- **The undocumented three-byte `NOP`s** (`$0C`, `$1C` ...) read memory,
+  which the trial didn't know: one that points at `$DC0D` gave a tape
+  error on a good tape. They count as reads now.
+- **A tune that does something else as it fades out**, when the I/O is
+  hidden from it, was only asked whether it came back. One that stored at
+  `$02FF` just then went over the loader's last instruction: all of the
+  program was in, and it never started. What a tune does there is now
+  looked at as the rest is, and the memory it writes there counts as its.
+- **A tune that waits for the raster** was tried with `0` and `$FF` in the
+  hidden I/O, but there it reads the program's own bytes, any of them. One
+  that waits while the raster is on line `$55` hung on a program with
+  `$55` there. Every byte is tried now.
+
+`tools/sidstrip.py` and SID-SLM have the same rules, and say `$DD0D` where
+that is what a tune reads (SID-SLM: `READS $DC0D OR $DD0D`, which was
+`READS THE TAPE'S IRQ`; and `WRITES I/O OR THE LOADER'S`, which was
+`WRITES I/O ONCE PATCHED`). A `.slm` made before with such a tune is refused
+by the PC tools as they read it; SlopLoad 64 takes a `.slm` as it is, so
+make it again from its `.sid`.
+
+On 1,200 tunes picked at random from a collection the rules refuse none
+that 1.0-rc25 took (984 of them, tried where they load). Four write a byte
+or two of zero page as they fade that wasn't in their list before.
+
+**The other tools**
+
+- **`slopload.py -info`** stopped with a traceback at a block, or a file
+  for the level loader, whose damaged header says it has no bytes. It is
+  listed as bad and the next one looked for. So it did at a damaged header
+  that names a pulse set there isn't. A gap in a header is named
+  (`BAD, A GAP IN ITS HEADER`), and a gap in a level file too, which was
+  only called `BAD CHECK`.
+- **DECK-CHECK** counts a block with a gap in its header as missing, as
+  the loader has it.
+- **`-wait`** refused a tune that writes `$C6` (or `$B0`, `$B1`, `$C1` to
+  `$C7`) as one that writes the KERNAL's tape variables, `$B2` to `$C0`.
+  With other pictures, and in SlopLoad 64, such a tune had 15 bytes load
+  again after it for nothing.
+- **`speedtest.py`** made tapes labelled `PIC`, `PIC+MUS` or `GAME` with no
+  picture or module on them when given `-picture none` or `-module NONE`.
+  A mode that shows a picture now needs one, and `none` is `none` in any
+  case.
+- **`audio.py`**, given a stereo recording of a `-calibrate` tape with loud
+  hum on the other channel, kept the hum. It now knows a calibration tape
+  by its pulses.
+
+**Tests**
+
+- New: `gaptest.py --where header` damages the address too, and compares
+  the whole program after the rewind (seven more cases in the suite, two
+  of them with a tune that reads `$DD0D`); `deckcheck.py --blocks --tape
+  header`; 14 made-up tunes in `trialtest.py`; five more tunes in
+  `c64suite.py`; and six tests in `mastercheck.py`, with more in three
+  others. 1.0-rc25 fails them (but for
+  the gap just under the limit, which is to pass).
+
+## 1.0-rc25 (2026-12-29)
+
+The loader notices every stop of the tape. The tape format is unchanged,
+but the loader is part of the tape: a tape has this once it is made again.
+
+- **A tape stopped in the middle of a block** could load as if nothing had
+  happened, about once in 500 stops: no TAPE ERROR, and a damaged program
+  started. What the loader reads after a stop is noise, and all that told
+  it so was the block's one check byte, which noise fits one time in 256.
+  Every version since the first had it, and the loader's own block and
+  the files of `-levels` as well. The loader now also looks for the gap
+  the stop leaves, in every block it reads: a gap is a tape error, however
+  well the check byte fits. Rewind a little and press PLAY, as before.
+- **A tape stopped in the loader's own block** (the red border before the
+  module or the program begins) is noticed at once, not at the block's
+  end, so a short rewind is enough.
+- **DECK-CHECK's** line 4 and `slopload.py -info` judge a block the same
+  way: a block with a gap in it is bad, and `-info` says so (`BAD, A GAP
+  IN IT`). Tapes made by older versions are read as before.
+- A tape is 0.1 seconds longer (6 bytes more in the part the KERNAL
+  loads). The loader is 5 bytes shorter, a pulse takes no longer, and the
+  RESTORE key stays locked out.
+
+**Tests**
+
+- New: `tests/gaptest.py`, a stop whose noise always fits the check byte,
+  in the program, a block's header and the loader's own block, with each
+  kind of border, a game, PAL, NTSC and a C128, both kinds of CIA, and
+  gaps just over and just under the limit (18 cases in the suite);
+  `levelcheck.py --case stop`, `deckcheck.py --blocks --tape stopped`,
+  and two tests in `mastercheck.py`. 1.0-rc24 fails them (but for the
+  gaps just under the limit, which are to pass). `restorecheck.py` now
+  also looks at every edge round a block's end.
+
+## 1.0-rc24 (2026-12-28)
+
+A tape VICE took for a disk, in every tool that writes a .tap. The tape
+format and the loader are unchanged.
+
+- **A .tap as long as a disk image** didn't load in VICE: autostarted, it
+  was attached as a disk, VICE typed `LOAD"*",8,1` and the C64 said
+  `FILE NOT FOUND`. VICE knows a disk image by its length alone, and 17 of
+  those lengths lie between 174,848 and 206,114 bytes, where the tape of
+  a program of 16,000 to 34,000 bytes ends up (by its data and its
+  module): about one tape in 1,800 there. Nothing was wrong with the tape
+  itself, and a cassette made from it loads. Such a file now gets a short
+  pulse more, or two: at the end from the PC tools, and in front, among
+  the first of the leader's 27,000, from SlopLoad 64 and the TAP reader.
+  Any other tape is byte for byte what 1.0-rc23 made. A .tap from before
+  that VICE won't start can be made again, or attached as a tape (File,
+  Attach tape image) and loaded with `LOAD`.
+
+## 1.0-rc23 (2026-12-28)
+
+Four faults ChatGPT's review of 1.0-rc22 found, all in what a tune may do
+beside the loader, and the faults of the same kind that turned up beside
+them. The tape format and the loader are unchanged.
+
+**Tunes that passed and could damage a load**
+
+- **A tune with its `SEI` taken out** was run again, but only its SID
+  writes and its stores to the loader's core and the chips were looked at.
+  One that looks at the interrupt flag goes another way without the
+  `SEI`, and could use the loader's zero page or the stack there, call
+  the ROMs, or bank the I/O out. The second run is now looked at for all
+  the first is.
+- **Decimal mode for a moment** (`SED` ... `CLD` within a call) made the
+  loader's sums wrong when a tape edge came just then. 1.0-rc22 refused
+  only a tune that came back in it; now any that uses it is refused. None
+  of 5,167 HVSC tunes does.
+- **A tune that reads `$DC0D`**, CIA 1's interrupt register (or one of its
+  mirrors), took the tape's interrupt before the loader saw it. "Rhaa
+  Lovely intro" does it once a frame: with a program of 37,000 bytes its
+  tape stopped with a tape error. The read is taken out, as an `SEI` is;
+  a tune where it can't be is refused.
+- **A tune that points the stack pointer at its own data** lost some of it
+  to each interrupt, or its way back: "A Chipful of Love for You" and
+  "Specular Highlight" passed, and their tapes never loaded. Refused.
+- **A tune that waits for a raster line or a timer** never came back while
+  it faded out, and the program never started. Refused.
+- **A tune that jumps to `$FFFE`** passed for one that returned: that is
+  where the simulator's own return goes. Refused, as code outside the
+  tune.
+
+SID-SLM on the C64 does the same as the PC tools in each of these. A
+`.slm` made by an older version is checked as the PC reads it; SlopLoad
+64 can't check one, so make those again.
+
+**How a tune is called**
+
+- The modules called a tune with whatever they had in X and Y (and, for
+  its play routine, in A), while its trial had 0 in them. About one HVSC
+  tune in 150 goes by what it finds there, and could play otherwise than
+  it was tried. Every module and the picture module now call it as the
+  trial does: X and Y 0, A the song or 0, the carry clear. So does
+  Hello-Load, and its listing in `LMGUIDE.md`: a module made from the
+  older listing should have the same lines added.
+- While it fades out, a tune has the interrupts on, as in its trial. One
+  that waited for them to be on never came back.
+
+**Tests**
+
+- New: `tests/startcheck.py --case called`, a tune that stops dead unless
+  it is called as its trial calls it, alone, under a picture, in modules
+  and in a chain; seven cases in `tests/c64suite.py`, and five tests in
+  `tests/mastercheck.py`. Each fails on 1.0-rc22.
+- VICE takes a file of exactly a disk image's size for a disk, a `.tap`
+  too, and types `LOAD"*",8,1`. A test's tape came out at 183,552 bytes,
+  a 37-track D64's. The tests now start VICE with a copy one pulse longer
+  when a tape has such a size. (If a tape of yours doesn't start in VICE
+  this way, attach it as a tape.)
+
+## 1.0-rc22 (2026-12-28)
+
+One more pass over the whole code, looking for what is left: what was
+found, fixed; the tune checks made more than twice as quick. The tape format is
+unchanged. The loader is as it was but for three details at its start and
+its end (below), so a tape is not byte for byte as 1.0-rc21 made it.
+
+**Tapes that didn't load**
+
+- **A tune that turns interrupts off** (`SEI`, in its init or its play
+  routine) stopped the load or damaged it: the loader takes the tape's
+  edges by interrupts. Of 1,278 HVSC tunes that `slopload.py` took, 12 do.
+  `sidstrip.py`, `slopload.py` and SID-SLM take the `SEI` out, make sure
+  the tune plays the same, and say so; a tune that turns them off some
+  other way is refused.
+- **A tune that comes back in decimal mode** made the loader's sums wrong.
+  It is refused.
+- **Song 129 of a tune, or a later one,** never started: to the loader it
+  means no music. It is refused; a `.slm` that asks for one isn't a `.slm`.
+- **The music first, a module whose init takes a fifth of a second or
+  more, and a program that loads where the music's own player is:** the
+  module came back to memory the program was in by then, and the program
+  never started. None of the demo modules is that slow.
+
+**The program's start**
+
+- **A tune that writes the KERNAL's tape variables** ($B2-$C0: the tape
+  buffer's address, the last file's name and device, the motor) left them
+  to the program: with $C0 at 0 the motor ran on after the load, past a
+  tape's `-levels` files. They load again after the tune, as those at
+  $0281-$02A5 do.
+- **A BASIC program that loads its next part** showed the KERNAL's
+  messages (`SEARCHING FOR`...) on its own screen, as it doesn't after a
+  `RUN` typed at the keyboard. The loader leaves them off now.
+- **$FE and $FF are 0 as the loader starts**, as on a C64 just switched
+  on. A few tunes read them and never set them.
+
+**Tape errors**
+
+- **A tape error in the loader's own block** (the tape's first seconds)
+  turned the border red for one pulse with the rainbow's lines, which drew
+  over it. It stays red.
+- The README says what the loader can't tell you: that the very last
+  block was missed altogether.
+
+**Tunes**
+
+- `sidstrip.py` and `slopload.py` say when a tune **reads memory it never
+  sets**: it can sound different on a C64 from a SID player. 72 of 717
+  HVSC tunes do.
+- A tune's zero page and workspace are taken from the tune as it goes on
+  the tape, its stores taken out: one refused for writing in the loader's
+  memory only by a store that is taken out plays. (A `.slm` made before
+  has the old list: make it again.)
+- A tune that calls the KERNAL was refused as one that crashes in a BRK
+  (`$EA31`). It is refused for calling the KERNAL.
+- **All the undocumented NOPs, `ANC` and the second `SBC #`** run in the
+  tune simulator; a tune with one was refused, or taken for crashed. The
+  flags of `ADC` and `SBC` in decimal mode are the 6510's.
+- **More than twice as quick.** A tune made ready the first time, beside
+  Crossy-Load: Enigma Street takes 25 seconds where it took 66, OZ GOLD
+  22 where it took 54.
+
+**Modules**
+
+- **Crossy-Load's and the template's score** went from 999 to `A00` and
+  `:00`. It stays at 999.
+- **The template's score with fire held** stopped after five seconds.
+- **Squeeze-Load's and Rubble-Load's level** after 99 was shown as `:0`.
+  99 is the last.
+- **Mix-Load beside SlopLoad's own tune:** the music switched off and on
+  again with S came back without its third voice.
+
+**SlopLoad 64**
+
+- **A chain's second module had no sound effects** on a tape without
+  music, if the tape before it in the session had a tune.
+- **A tune refused beside a module** stayed refused with the module taken
+  off again, where it plays.
+- **A slip in a file's name on line 3** took the chain's second module
+  off, and gave its ending and its countdown to the first.
+- **The first module is read again** for a chain's second to be chosen
+  anew. With another file of that name there by then, not a module, the
+  tape was written without a module and said to be done. It is refused.
+- **The time to load** was wrong when nothing of the program loads while
+  the module runs.
+- **A module of four parts that draws in, with a tune or a chain**, could
+  need more parts than the tool's table held (a made-up module did).
+- **The .tap's name** as it is offered left in characters a drive takes
+  for its own (`" * , : ?`).
+
+**The smaller tools**
+
+- **The TAP reader** now and then made one long pulse 17 seconds long: a
+  pause that ended just as its 16-bit clock turned over (one in about
+  6,000), or the tape's first pulse (one tape in about 3,000).
+- **The TAP writer** believed the length in a `.tap`'s header: with 0
+  there the file had no pulses in it, and with too little the tape was cut
+  short and said to be done. It writes all of the file, and says its
+  header is wrong.
+- **PETSCII-LM and PICTURE-LM:** with another drive typed at a file's
+  question, then RETURN alone to keep the file, it was taken to be on the
+  new drive, and the module went there too.
+- **SID-SLM** refused every tune (`UNSUPPORTED OPCODE`) if a BASIC program
+  that reads `DATA` from line 256 or later had run since the C64 was
+  switched on: it took a byte of BASIC's to be 0.
+- **PRG-LM** stopped with `?BAD SUBSCRIPT  ERROR` on a module with nearly
+  1,000 bytes to move and the last of them far on. It says `TOO MANY
+  RELOCATIONS`.
+- **DECK-CHECK's line 4** checks one program's blocks, and said the tape
+  was read to its end: later programs of a side, and `-levels` files,
+  weren't looked at. It says so. 4 again checks a side's next program.
+- **`petscii.py`:** a line of dashes after four spaces is text, as its
+  help says (it started a new page). `-seq` refuses a screen a C64 text
+  file can't hold (the upper case set, a font of its own), and says when
+  its border and background are left out.
+- **`speedtest.py`** took `-module none` with `-show picture`, and made
+  the tape with no picture. It is refused.
+
+## 1.0-rc21 (2026-12-23)
+
+What a review of 1.0-rc20 found, eight faults, and the same fault as one
+of them in DECK-CHECK. The tape format and the loader are unchanged, and
+a tape made from the same good files comes out byte for byte as 1.0-rc20
+made it, but for one with a `.slm` from SID-SLM whose tune has a longer
+play call after its first minute (below).
+
+**Tunes**
+
+- **A damaged `.slm` that stored over the loader from its second play call
+  on** passed mastering and its self-check, and the program on the tape
+  never started: the stores were looked at in the first call only. The
+  tune is now played for five minutes of music as a `.slm` is read, as
+  `sidstrip.py` plays it, and everything it does is looked at. This takes
+  a few seconds the first time (up to a minute with very long play calls),
+  and is kept for the next. A tune that
+  does something later than its `.slm` knew (SID-SLM tries it for a
+  minute) has that taken into account, or is refused if the loader can't
+  allow it: make its `.slm` with `sidstrip.py`, which takes such stores out
+  if the tune sounds the same without them.
+- **A `.slm` that said its play calls were short** was believed: a tune of
+  5,142 cycles a call went beside a module that has room for 3,700. The
+  calls are measured as it is read, and the greater figure counts. Its
+  times between play calls, there for PAL and for NTSC, have to agree.
+- **SlopLoad 64 refused a tune whose init builds its play routine in the
+  zero page** (`NOT A .SLM`), a file SID-SLM and `sidstrip.py` make, and
+  `slopload.py` takes. SlopLoad 64 takes it too.
+- **SID-SLM took a version 2 `.sid` whose tune starts inside its header**
+  ($76 to $7B). It says `NOT A .SID`.
+- **SID-SLM read a `.sid`'s count of songs from one byte of the two**: no
+  songs as 1, 257 as 255, and song 256 of 256 couldn't be chosen. None and
+  over 256 are `NOT A .SID`, as on the PC, and all 256 can be chosen.
+
+**Recordings and decks**
+
+- **A stereo recording with the tape on both channels, one of them
+  damaged after its KERNAL file,** could be read from the damaged one. The
+  channel kept is the one with more blocks that read right, then the one
+  with fewer damaged pulses.
+- **One pulse far too long in a calibration set** (a recorder stopped for
+  a moment) threw the whole set away. It counts as one misread pulse, and
+  the rest of the set is measured.
+- **The first pulse after each set's sync was not judged**, by `-analyse`
+  or by DECK-CHECK: a deck that misread it in every set was told that its
+  top speed was safe. It counts for the margin like any other.
+
+## 1.0-rc20 (2026-12-22)
+
+What a review of 1.0-rc19 found, seven faults and a line of the README,
+and what turned up beside them. The tape format and the loader are
+unchanged, and a tape made from the same good files comes out byte for
+byte as 1.0-rc19 made it.
+
+**A file that could be written over**
+
+- **An output named through a folder that isn't there and back out of it**
+  (`none/../tape.wav`) is no file's name to the system. The smaller tools
+  (`audio.py`, `sidstrip.py` and the rest) dropped both parts and wrote
+  over the file of the name left. Every tool now says `No such file or
+  directory`, and nothing is written.
+
+**Tunes**
+
+- **A damaged `.slm` whose init or play address is wrong** passed
+  mastering and its self-check, and the program on the tape never
+  started. A `.slm`'s addresses are now checked against its tune, and on
+  the PC the tune is played for six seconds in the simulator as it is
+  read. A list of bytes to move that is longer than the tune, or out of
+  order, is refused too.
+- **SlopLoad 64 took a damaged `.slm`** with those faults, and one cut
+  short whose list said 32,768 or more: it counted the list's bytes in
+  16 bits, and came to none. It says `NOT A .SLM`.
+- **A `.slm` could be refused where its tune was taken.** Its workspace is
+  kept in 16 runs at most, the nearest joined, and two on either side of
+  the loader's memory were joined over it. Others are joined first now. A
+  `.slm` refused for that has to be made again.
+- **SlopLoad 64 moved the play address of a tune whose init builds its play
+  routine outside it** when it moved the tune out of a module's way, and
+  the program on the tape never started. `slopload.py` had it right. Few
+  tunes meet it: with the demo modules, one of the 36,500 in the High
+  Voltage collection small enough for SlopLoad 64, `Fungus_II.sid` beside
+  Crossy-Load or Chute-Load.
+- **SID-SLM** says at once that a damaged `.sid` runs past $FFFF, or isn't
+  one (its tune starts inside its own header). It tried the tune first,
+  and gave a reason that wasn't the cause (`CALLS THE ROM $FFF0`).
+- **SlopLoad 64 took a module cut short in its list of bytes to move**, the
+  last thing in a `.lm`: in a chain it could be moved by whatever came
+  after it in memory. It says `NOT A MODULE`.
+
+**Recordings**
+
+- **Three clicks on the empty channel of a stereo recording** were taken
+  for the tape, and the tape on the other channel left. Both are read now,
+  and the one kept that has more of a tape on it. An `.mp3`'s two channels
+  are no longer made one.
+- **A loud click in a weak recording** set the level the whole of it was
+  read at, and lost the tape.
+- **A version 2 `.tap` of a calibration tape begun on the other half of a
+  wave** was made a sound with none of its 26 pulse sets in it, and
+  reported whole. A tape with no KERNAL file is now told by which way the
+  halves of its pulses go together, and `audio.py` reads an inverted
+  recording of one without `-invert`.
+- **`-analyse` lost a pulse set that had a damaged copy before the good
+  one.** The copy with the fewest misread pulses is the one measured.
+
+README.md said a recording with a long pause is refused. It is shortened,
+since 1.0-rc19.
+
+## 1.0-rc19 (2026-12-22)
+
+What a wide review of 1.0-rc18 found: it read and ran nearly every tool,
+the C64's too, where the reviews before looked mostly at what each
+version changed. Nearly all of it is older than 1.0-rc18, some as old as
+the tools. The tape format and the loader are unchanged, and a tape made
+from the same files comes out byte for byte as 1.0-rc18 made it, but for
+the cases below.
+
+**Tapes that were reported done and failed**
+
+- **SlopLoad 64 carried settings into the next tape.** After a tape with
+  the `and` or `ora` effect, one with the default effect said `DONE` and
+  never loaded; so did one made after Flappy-Load (or any module that
+  keeps the border) was taken off again. Each tape now starts from its
+  own settings.
+- **SlopLoad 64 took tunes that write in the loader's memory** ($02F9 to
+  $02FF, and in a chain the switch at $0378): the program never started,
+  or the load never ended. They are refused, as `slopload.py` refused
+  them (`IN THE LOADER'S MEMORY`).
+- **A tune that writes the KERNAL's variables** ($0281-$02A5) left them
+  to the program: with the screen's page changed, nothing it printed was
+  seen. About one small tune in fifty does. Both masters now load them
+  again after the tune, as a C64 just switched on has them: 37 bytes,
+  two seconds of tape, only with such a tune.
+- **`-screenon` with a module and a tune that writes in its two blocks**
+  ($02A7, $0334) crashed in the load; **a tune at $D000-$DFFF that can't
+  move, beside a module**, too. Both are refused.
+- **A tune that crashes** (its init or play runs into a BRK: a damaged
+  file, or a wrong `-init` or `-play`) passed every check. Refused by
+  `sidstrip.py`, `sidfile.py`, `sidreloc.py`, `slopload.py` and SID-SLM.
+- **A module's part that ends past $FFFF, a program at $0800 and a
+  `.slm` cut short** were taken by SlopLoad 64, and a second module cut
+  short. All refused.
+
+**The C64 programs**
+
+- **Files:** a disk error while `$` lists a disk no longer scrolls blank
+  lines for ever; a drive that has gone away is said, not waited for;
+  PAGES-LM, the font readers and NOTES say a read error instead of
+  taking it for the end of the file; PAGES-LM adds no page that isn't
+  there.
+- **A chain on one drive:** a first module that isn't on the disk that is
+  in stays chosen: put its disk in and press RETURN again.
+- **SID-SLM** offers its `.slm`'s name again when it couldn't be
+  written, instead of throwing the trial away (hours, for a cut). A
+  timer-driven tune's rate is the timer as init leaves it, as on the PC.
+- **DECK-CHECK's tape check** passed a tape whose start is missing,
+  stopped after the alignment program of an `-align` tape, and failed a
+  good tape of over 96 blocks. The blocks before the first one heard count
+  as missing now, the check goes on past the alignment program, and a
+  tape's length is no matter (`1` lists the first 160 blocks).
+  Reading its test tape, it could time a pulse up to 26 cycles late as it
+  set the limits for the pulses to come: now and then one good pulse of a
+  bad deck's went uncounted, and that set's speed was 0.1% off.
+- **PRG-LM** refuses a part at $0000, one past $FFFF and two in the same
+  memory, as `tools/prglm.py` now does.
+
+**`slopload.py`**
+
+- `-analyse` of an ordinary tape gave a deck profile made of nonsense.
+  A block that isn't a calibration section's is left out, and a sound
+  read with its polarity swapped is suggested where that would explain
+  it.
+- `-info` lists the files of `-levels`, and says how to use it when no
+  file is named.
+- An MP3's report gives the bitrate it was made at (at 22,050 Hz and
+  below, 160 kbit/s at most), and one that loses pulses says which of
+  `-bitrate` and `-rate` to raise.
+- A version 2 `.tap` (half-waves) that starts with the other half read
+  as empty; a stereo recording with the tape on its right side too.
+- What couldn't be read or written is named in every message; times
+  never read `0:60.0`; `-play 0x9010` works as the README says.
+
+**The smaller PC tools**
+
+- **Python 3.8 and 3.9:** writing over any file ended in a traceback
+  (since 1.0-rc12).
+- **A full disk** went unnoticed by `sidstrip.py` and `sidreloc.py`, and
+  by `inlay.py` for its PDF. And a write that failed halfway left part of
+  a file where a good one had been: every tool now writes beside the old
+  file and puts the new one in its place when it is whole, as
+  `slopload.py` did.
+- **Mistyped options** were passed over, or taken for a file's name
+  (`audio.py a.tap -typo o.wav` wrote a file called `-typo`), by
+  `audio.py`, `sidfile.py`, `sidreloc.py`, `c64model.py`, `prglm.py`,
+  `speedtest.py`, `bastok.py`, `tmpsrc.py` and `deckmodel.py`. `-h` shows
+  the help in every tool, and is no error; the build scripts, which take
+  no arguments, built everything when asked for it.
+- **`audio.py`** wrote a WAV under an `.mp3`'s name; lost pulses in
+  silence at a low `-rate`; and read a long opening pause wrong. A
+  silence of over 17 seconds, which 1.0-rc18 refused, is cut to 17 and
+  said: the tape after it was good.
+- **`sidreloc.py`** with `-frames 0`, or a song the tune hasn't, said the
+  moved tune "plays the same" of nothing. **`sidstrip.py`** took a
+  timer-driven tune's rate from its last frame, and always called a tune
+  fit for a picture; it now asks what the master asks. A tune with more
+  than 16 runs of workspace (SlopLoad 64's most) has the nearest joined.
+  **`sidfile.py`** gave instructions as cycles.
+- **`c64build.py`** took the tools disk away, then failed, where
+  `c1541` isn't found. It asks first, and puts a disk in place whole.
+- **`c64model.py`** made tapes SlopLoad 64 wouldn't: a program outside
+  $0801-$FFF9, a module of more than four parts.
+- **`seamcheck.py`** left out the seams with too little steady pilot,
+  the ones it is there to find, and called the rest plenty.
+- **`inlay.py`** ran a long `-publisher` across the spine and off the
+  card; it is refused, by its own name.
+- **`speedtest.py`** says when a file given isn't used by the `-show`.
+- **`asm6502.py`** assembled some lines to the wrong bytes and said OK:
+  `byte 'z'-'a'`, `word 'a'`, an address over $FFFF, code past $FFFF,
+  `align` (passed over). **`bastok.py`**: `data` ends at a colon, `?` is
+  PRINT, a `{name}` counts as one character, line 0, a program too long
+  for BASIC. **`tmpsrc.py`**: `#';'`, `text`, capitals in quotes, a
+  product beside brackets. **`petscii.py`** takes a text with the mark
+  Windows editors put first. **`tests/sim6502.py`** runs from the shell
+  as its notes say.
+
+**The tests.** Two gaps let the worst of these through. The load test
+stopped when the loader handed over; it now checks the KERNAL's
+variables and waits for the program to run (`tests/tapload.py`). And no
+test changed an effect or took a module off between two tapes
+(`tests/twotapes.py`). There are 26 new tests in
+`tests/mastercheck.py`, twelve new cases in `tests/c64suite.py`, and
+more in `tests/trialtest.py`, `tests/prglmtest.py` and
+`tests/deckcheck.py`.
+
+## 1.0-rc18 (2026-12-22)
+
+Nine PC tool fixes, covered by nine new tests in `tests/mastercheck.py`.
+The C64 loader and tape format are unchanged.
+
+- Speed tests decode each program from the finished TAP, WAV or MP3,
+  including the KERNAL copies, loader and payload.
+- SID inspection and stripping require a positive frame count. A run
+  with no play calls could miss a tune that interferes with the loader.
+- SID stripping rejects unknown and duplicate switches and extra
+  filenames before a stray argument can become an output path.
+- WAV and MP3 conversion refuses pulse intervals beyond the 24-bit TAP
+  limit. Previously, a 20-second pause became about three seconds.
+- Inverted mastering checks the original sample buffer directly, saving
+  the memory used to make a second copy as Python integers.
+- PETSCII conversion diagnoses missing input, incomplete options and
+  invalid output arguments before writing a module.
+- SID inspection rejects song zero. Omit `-song` for the default tune.
+- Inlay generation reports an out-of-range counter reading if applying
+  the calibration overflows at a later program.
+- Audio conversion refuses recordings without pulses and preserves the
+  previous output.
+
+## 1.0-rc17 (2026-12-22)
+
+What a review of 1.0-rc16 found, in the PC tools: one fault new in
+1.0-rc16 and four older ones of the kinds it had mended elsewhere. The
+C64 loader and the tape format are 1.0-rc16's, and a tape comes out as
+1.0-rc16 made it, all but one made with `-align`: ALIGN shows the
+release's name. The ten C64 programs that show the name differ from
+1.0-rc16's in that one character, and nothing else built changes but
+the disks they are on and the three demo tunes' stamps
+(`build/*.slm.sha256`, which follow the tune tools' sources).
+
+- **Listing a sound file took six times the memory** (new in 1.0-rc16).
+  To try a `.wav` or `.mp3` both ways up, `-info`, `-analyse` and the
+  inlay tool made a second copy of the whole sound with its polarity
+  swapped, as a list of Python numbers: 1,024 MB for eight minutes of
+  sound where 1.0-rc15 took 158 MB, some 3.4 GB for a 30-minute side.
+  Both ways are read from the file's own samples now (`audio.py`'s
+  reader takes the rising edges as it takes the falling ones): 184 MB
+  for the same file, and the same listing. `-analyse` also worked out
+  the chosen polarity's analysis twice; it keeps the first.
+- **One tape's finished file wasn't read back as a side's is.**
+  1.0-rc16 gave `-tapeside` a check of each finished file: both copies
+  of the KERNAL file's header and loader, and SlopLoad ALIGN's own
+  program. A tape of one program still had only its turbo blocks read
+  back from the file, and with `-align` the alignment program was read
+  before the file was written. So an extreme deck correction that left
+  ALIGN unreadable in a `.tap`'s 8-cycle steps was refused as a side
+  and written as one tape (`-info` then listed the tape without ALIGN's
+  blocks). One tape is checked as a side is now, and refused the same
+  way (`out.tap: ALIGN: self-check failed reading the recorded loader
+  or program`), with nothing written.
+- **An empty value was taken for the option left out.** 1.0-rc16
+  refuses `-tape ""` and `-side ""`; `-sid ""`, `-then ""`, `-sprite
+  ""`, `-also ""`, `-show ""`, `-pages ""`, `-font ""` and the rest
+  still made a tape without the tune, the second module, the sprite
+  (a shell variable that isn't set, mostly). Every option of
+  `slopload.py` that takes a value refuses an empty one now (`-sid
+  needs a value: an empty one was given`), and so do `speedtest.py`,
+  `inlay.py`, `petscii.py` and `picturelm.py`. A name (`-filename`) and
+  a message (`-scroll`) may be blanks; a line of `inlay.py`'s `-text`
+  and its `-publisher` may be empty. A list with a name missing
+  (`-also "$A,$B"` with one of them not set; `-levels`, `-pages`) went
+  on without that file: it is refused too.
+- **Nothing said which way up a sound file had been read.** A `.wav`
+  made with `-invert` listed exactly as one made without, so `-info`
+  could not tell you which you had. A file read with its polarity
+  swapped has a line saying so under its name, from `-info` and
+  `-analyse`. `audio.py in.wav out.tap` read a recording one way only
+  and ignored `-invert`: it reads both ways now, as `-info` does, says
+  when the swapped one is the tape, and reads swapped with `-invert`
+  whatever is found.
+- **A number was whatever Python reads as one.** `-start 5_0` started
+  the program at 50, `-side 1e3` was a side of 1,000 minutes, `-speed`
+  took the digits of other scripts and `"$ 5"`. A number is the digits
+  typed now (`$c000` or `0xc000` a hex one, one sign before it where a
+  sign has a meaning; seconds as `12`, `12.5` or `.5`), in every option
+  of `slopload.py` and in the smaller tools' (`speedtest.py -kb` and
+  `-speeds`, `sidstrip.py` and `sidfile.py -song` and `-frames`,
+  `sidstrip.py -calls` and its hex values, `deckmodel.py -jitter`,
+  `audio.py -rate`, `inlay.py -dpi`, `-flap`, `-colours` and
+  `-counter`, `petscii.py -screen`, `-counter`, `-scrollrow`,
+  `-scrollspeed` and `-pagetime`): `tools/fileguard.py` has the two
+  readers they share. `petscii.py -screen two` is refused in the tool's
+  words (it gave Python's: `invalid literal for int()`). The sprite
+  options and a colour of `-stripes` no longer take `0o17` or `0b11`,
+  and take `08`.
+- README's paragraph on a set of sides still said the sides were put in
+  place one by one, and that a write error could leave the earlier
+  ones: 1.0-rc16 puts a set in place together and puts the earlier
+  sides back. It says so now.
+
+Five regression tests in `tests/mastercheck.py` (89): 58 of their cases
+fail on 1.0-rc16's tools.
+
+## 1.0-rc16 (2026-12-21)
+
+Seven PC tool fixes, each covered in `tests/mastercheck.py`. The C64
+loader code and tape format are unchanged.
+
+- `-tapeside` decodes each finished TAP, WAV or MP3 before publication,
+  including ALIGN. It checks KERNAL copies, loader and program contents
+  after pulse rounding or audio encoding.
+- If replacing one side fails, the tool rolls back earlier replacements.
+  Multi-side outputs must be regular files. A single output can still
+  be a pipe or device.
+- `-info`, `-analyse` and inlays detect inverted audio. The first two
+  also take `-invert` to select inverted audio explicitly.
+- A cached SID default song can no longer make `-song 0` valid. The
+  changed cache key means tunes may take longer on first use.
+- MP3 replanning excludes only combinations that exceeded the side
+  length when encoded. It keeps earlier sides that already fit.
+- Empty `-tape` and `-side` values are refused.
+- Numeric options reject repeated signs, including `-jitter --5`.
+
+## 1.0-rc15 (2026-12-21)
+
+Three small faults a review of 1.0-rc14 found, in two PC tools:
+`tools/slopload.py` and `tools/deckmodel.py`. The C64 loader and the
+tape format are 1.0-rc14's, and a tape comes out as 1.0-rc14 made it,
+all but one made with `-align`: ALIGN shows the release's name. The ten
+C64 programs that show the name differ from 1.0-rc14's in that one
+character, and nothing else built changes but the disks they are on.
+
+- **An `.mp3` side that only ran over once it was made was refused, with
+  the sides before it already written.** An MP3's coding pads the sound
+  (about 0.05 s here), which is known only when the file is there, so a
+  side planned to fit by less than that came out too long. `-tapeside`
+  now makes and checks every side before it writes the first: a set is
+  whole or not there. If a side of several programs runs over, the
+  sides are planned again leaving that much free, and written then (a
+  side that had fitted split in two, where 1.0-rc14 stopped). A side of
+  one program that is too long as an `.mp3` is refused as before, with
+  nothing written. A set that fitted in 1.0-rc14 comes out the same.
+- **With `-align`, a program too long for a side was given the alignment
+  section's seconds as its own** (`a.prg: 117.176 s, longer than a
+  side`, of a program that loads in 26). It says them apart now: `a.prg:
+  117.176 s with its alignment section (91.308 s), longer than a side
+  (80.000 s after the margin)`.
+- **A hex number of thousands of digits ended `-song`, and `-jitter`
+  with `-analyse`, in a traceback** (1.0-rc13 and before, too: Python
+  reads a hex number of any length and prints none of over 4,300
+  digits). Such a number is refused where it is read now, as larger
+  than any an option takes, and cut short in what is said of it.
+- **`-jitter` took any number**: `-calibrate -jitter -5` made a tape.
+  It is 0 to 64 now, as DECK-CHECK's line 5 takes it, in `slopload.py`
+  (`-analyse`, `-calibrate`) and `deckmodel.py -read`. `-jitter 0` is
+  a jitter of none: it was taken for no `-jitter` given (48).
+
+Three regression tests in `tests/mastercheck.py` (77): ten of their
+cases fail on 1.0-rc14's tools.
+
+## 1.0-rc14 (2026-12-21)
+
+Seven fixes in the PC tools, each covered by a regression in
+`tests/mastercheck.py`. The C64 loader and tape format are unchanged.
+
+- Tape side planning uses the pulse sets and deck correction of each
+  side's ALIGN section, the encoded TAP pulse lengths and one final trailer.
+- WAV and MP3 sides include the opening and closing silence. SlopLoad
+  checks the recorded length before publishing each side, including any
+  MP3 padding.
+- A tape output cannot overwrite either file of a custom `-core`, even
+  through a symbolic link or a hard link.
+- Inlay times and counter readings account for the alignment signal and
+  pause before the next program.
+- Speed tests refuse `-sid none` with `-show picmusic`, `music` or `all`
+  before making any tapes. Silent modules remain available.
+- Oversized decimal strings in filename control codes, screen numbers
+  and inlay cassette lengths get the usual option errors.
+- SlopLoad checks `-margin` even without `-side` or `-tape`.
+
+## 1.0-rc13 (2026-12-21)
+
+Two small faults a review of 1.0-rc12 found, in the PC tools, and three
+things 1.0-rc12 changed that its list doesn't say. Three tools change:
+`tools/speedtest.py`, `tools/inlay.py` and `tools/slopload.py`. The C64
+loader and the tape format are 1.0-rc12's, and a tape comes out as
+1.0-rc12 made it, all but one made with `-align`: ALIGN shows the
+release's name. The ten C64 programs that show the name differ from
+1.0-rc12's in that one character, and nothing else built changes but
+the disks they are on.
+
+- A speed test names a tape when it has been written, and no other.
+  1.0-rc12 makes every tape of `-show all` before it writes the first,
+  and said each one's line (`out-module.tap: 6 files, ...`) as it was
+  made: a run refused after the mastering, or stopped at a later tape
+  (`-show all -sid none`: the music tape needs a tune), had named tapes
+  it never wrote. Now the tapes are written in their order when all are
+  made, each one's line after it; a tape that can't be put in place
+  leaves the ones before it written and said. What a run of one tape
+  prints is as it was.
+- A digit that is no decimal digit (a superscript two, `²`) is no
+  number: `tools/inlay.py -tape`, a control code's number in `-filename`
+  (`{²}`) and `-screen` say so as for any other wrong value. The first
+  two ended in a traceback, the third in a message of Python's own.
+  1.0-rc12 had put this right for `slopload.py -tape`.
+
+What 1.0-rc12 changed without saying, kept as it is:
+
+- A speed test's tape is named as any other tape: ending in `.tap`,
+  `.wav` or `.mp3`. Before, any other name got a `.tap`.
+- `-side MM:SS` wants its seconds under 60: `0:90` and `45:75` are
+  refused, where they were taken as 90 seconds and 45 minutes 75.
+- In a release, a file of yours put straight into `src/` (an `.asm` or a
+  `.py`), `c64/` (an `.asm` or a `.bas`) or a bundled module's folder
+  (`modules/flappy/`) is taken for one of SlopLoad's own once it is
+  there, and no tool writes over it: the list the tools share
+  (`tools/releasefiles.py`) takes those folders whole, as the source
+  tree did before. A module of your own in a folder of its own,
+  `modules/NAME/`, is yours as ever.
+
+Two regression tests in `tests/mastercheck.py` (67): eight of their
+cases fail on 1.0-rc12's tools.
+
+## 1.0-rc12 (2026-12-20)
+
+Nine PC-tool fixes. The C64 loader and tape format are unchanged.
+
+- Speed tests check every destination against inputs, the release files
+  and other outputs. The tapes are staged until all modes have been made.
+- The file guard follows directory links before resolving `..` on both
+  reads and writes.
+- Inlays check the font, pictures, tapes and all the PNG and PDF names
+  before saving the first sheet. Two outputs cannot share one file.
+- Mastering assembles temporary code in memory. It no longer writes
+  listings, labels or symbol files through links in the build folder.
+  Explicit builds still produce those files.
+- SID files need at least one song. The data must start after the whole
+  header, including the six extra bytes from PSID version 2 on.
+- A WAV with a zero sample rate is refused by the converter, tape
+  inspection and deck analysis.
+- The release builder and installed tools share `tools/releasefiles.py`.
+  A missing or truncated MANIFEST.txt no longer removes protection for
+  bundled files.
+- Speed tests reject unknown shows and program sizes outside 1 to 61 KB
+  before starting the program generator.
+- Tape-side lengths, margins and inlay counter readings are checked
+  before use. Negative margins and non-finite values are refused.
+
+Nine regression tests in `tests/mastercheck.py` cover the fixes.
+
+## 1.0-rc11 (2026-12-20)
+
+One thing 1.0-rc10's test record left open, in the PC tools. Two tools
+change, `tools/fileguard.py` and `tools/slopload.py`. The C64 loader and
+the tape format are 1.0-rc10's, and a tape comes out as 1.0-rc10 made
+it, all but one made with `-align`: ALIGN shows the release's name. The
+ten C64 programs that show the name differ from 1.0-rc10's in that one
+character, and nothing else built changes but the disks they are on.
+
+- No tool writes over a file of SlopLoad's own, whether its run reads
+  the file or not. 1.0-rc10 refused the files a run reads, and which
+  those are depends on what the run makes: `c64model.py` reads
+  `src/abi.asm` for a module with a tune and not for a plain tape, so
+  `c64model.py game.prg src/abi.asm` still made a tape in that source,
+  and `picturelm.py`, which reads it, then ended in a traceback.
+  SlopLoad's own files are now known as such: the ones a release holds.
+  `MANIFEST.txt` lists them in a release; the source tree has
+  `tools/release.py`'s list of what goes in one, and the tree's tools
+  and tests besides. Each of the twelve smaller tools whose run is
+  watched (`inlay.py` among them) refuses one as its output, named
+  outright, through a link or by a second name for the file: `would
+  overwrite src/abi.asm, a file of SlopLoad's own`. It is asked before
+  the work, and again of every file a run opens to write. The build
+  makes these files again (`tools/build.py`, `tools/c64build.py`), not
+  a tool's command line: a bundled module or tune named as the output
+  is refused too, where 1.0-rc10 replaced it.
+- `slopload.py` asks the same list, besides its rule by endings. That
+  rule left the papers and pictures out: `-analyse -out README.md`
+  wrote a deck's profile there (in the list of what 1.0-rc7's review
+  left). It is refused now, as is any other file a release holds.
+- A file in SlopLoad's folder that is not SlopLoad's is written as
+  before: a by-product in `build/`, a module or a tune of your own,
+  a profile.
+
+`tests/mastercheck.py` has one new test (56 in all): on a copy of the
+tools, once as the source tree and once as a release with a
+`MANIFEST.txt`, files of SlopLoad's own that the run doesn't read are
+named as the output of each tool's command line, through a link and by
+a second name as well, and files that aren't SlopLoad's are written. It
+fails on 1.0-rc10's tools in 27 of its cases.
+
+Not changed: a source of SlopLoad's own that is no text any more (it
+took another program's doing, now) still ends a tool that reads it in a
+traceback. Finding the list costs a run 6 milliseconds in a release and
+about 40 in the source tree.
+
+## 1.0-rc10 (2026-12-20)
+
+What a review of 1.0-rc9 left open, in the PC tools: Python tracebacks
+on damaged tune and tape files, and tools that could write over files of
+SlopLoad's own that they read. None of it came in with 1.0-rc9; the
+tape analysis fault is in 0.21.0 too. The C64 loader and the tape format
+are unchanged, and a tape comes out as 1.0-rc9 made it, all but one made
+with `-align`: ALIGN shows the release's name. Three stamp files in
+`build/` change (`slopload.slm.sha256`, `enigma.slm.sha256`,
+`ozgold.slm.sha256`): each records the sources of the tools that prepare
+a tune, and all four of those are among the files changed here. The
+tunes themselves come out the same.
+
+The release's name is a character longer than any before it, and that
+shows in two places:
+
+- The ten C64 programs that show the name in their title line. In six
+  the line keeps its length, with a space less before the title. In
+  four it is a byte longer (SlopLoad 64, SID-SLM, NOTES and ALIGN), so
+  each of those programs is a byte longer than 1.0-rc9's and what
+  stands after the title line in it sits a byte higher. Nothing else
+  in a C64 program changed.
+- The tools disk and the 1581 disk are named `slopload 1.0rc10`. A
+  disk's name holds 16 characters and `slopload 1.0-rc10` has 17, the
+  first release that doesn't fit: `tools/c64build.py` stopped on it.
+  It now leaves the hyphens out of a name that is too long
+  (`disk_name()`); the title lines and everything else say `1.0-rc10`.
+
+- No tool writes over a file the same run reads, named on its command
+  line or not. The smaller tools asked only of the files named, and
+  `c64model.py` of a list besides that missed four: with
+  `src/abi.asm`, `src/fadekit.asm`, `VERSION` or (a module given with a
+  tune) `modules/show/show.asm` as its output, named outright or through
+  a link, it made a tape there, and the next run of any tool that reads
+  the file ended in a traceback. `picturelm.py` did the same to
+  `modules/show/show.asm`, `src/abi.asm` and `src/fadekit.asm`, and
+  `petscii.py` to `build/modules/petscii.prg` and `petscii_low.prg`.
+  A list can't keep up with what a tool reads, so `tools/fileguard.py`
+  now watches the run: Python tells it of every file opened
+  (`sys.addaudithook`), it keeps the ones opened to read, with the
+  tools' own program files and `VERSION` (read before the run began),
+  and an open to write one of them is refused before anything is
+  written: `would overwrite src/abi.asm, a file this run reads`. The
+  file is known by itself, not its name, so a link to it or a second
+  name for it is refused too. What a run makes itself it may read back
+  and write again. Each of the twelve tools runs as such a run
+  (`asm6502.py`, `audio.py`, `bastok.py`, `c64model.py`, `deckmodel.py`,
+  `inlay.py`, `petscii.py`, `picturelm.py`, `prglm.py`, `sidreloc.py`,
+  `sidstrip.py`, `tmpsrc.py`); a build or a test that calls their
+  functions is not watched. `slopload.py` keeps its own checks.
+  A file of SlopLoad's own that the run doesn't read is still written
+  when it is named as the output.
+- A damaged `.slm` is said in a line when it is read, by `slopload.py
+  -sid` and `c64model.py -slm` alike. Both gave a traceback for one
+  with no time between its play calls (a division by zero) and for one
+  with a byte to move that lies past its tune (an index, when the tune
+  had to move); `c64model.py` gave one for a `.slm` cut short as well,
+  which `slopload.py` already refused. A `.slm` with no tune in it (a
+  length of 0) made a tape with no music and no word of it: it is
+  refused now.
+- A tune that can't be run is said in a line by `sidreloc.py`, with and
+  without `-info`, and by the master when it has to move a prepared
+  tune: a byte that is no instruction, a play routine that never
+  returns. The 6502 simulator's error came out as a traceback. A tune
+  that runs where it is and stops once moved is one that can't be
+  moved: `sidstrip.py` prepares it to play where it is (it ended in a
+  traceback), `sidreloc.py` and the master refuse the move.
+- A `.sid` whose header gives more than 256 songs, or puts its data
+  inside the header itself, is not a SID file to any of the tools. With
+  65,535 songs in a damaged header `sidreloc.py` set out to run every
+  one, which doesn't end in days.
+- `-analyse` of a capture with pulses of no length in it (a version 1
+  `.tap` can hold them, and a damaged capture does), or of one that
+  ends at a calibration section's sync pulse, measures what is there or
+  says it found no calibration sections. It divided by zero, in three
+  places.
+- `-leader` has a most, 1000000 pulses (six and a half minutes of
+  leader; the standard is 27136). 99999999 made a tape eleven hours
+  long, and more ran out of memory.
+- `c64model.py -speed` takes -12 to 13 as SlopLoad 64 does (99 made
+  speed 13's tape), `-phase` 1 or 2 (9 made phase 1's), and `-then`
+  goes with a module (with `-module none` it was dropped without a
+  word).
+
+`tests/mastercheck.py` has seven new tests (55 in all), and each fails
+on 1.0-rc9's tools. The own-files test copies the tools and what they
+read into its own folder, watches a run of each of four tools to find
+the files it reads, and names every one of them as the output: the
+files themselves are never the ones tried.
+
+Not changed: a `.slm` holds no check of its bytes, so a damaged tune
+that still fits its fields, and needs no move, goes on the tape as it
+is. SlopLoad 64 on a C64 takes a `.slm`'s fields as they are.
+
+## 1.0-rc9 (2026-12-19)
+
+Five fixes to PC tools. The C64 loader and tape format are unchanged.
+
+- `c64model.py` resolves short names for both modules in a chain before
+  checking the output. A tape can no longer replace the named module
+  through a link or by giving the module's full path as the output.
+- `c64model.py -start` rejects an address outside $0000 to $FFFF
+  instead of truncating it to two bytes.
+- `audio.py` checks the sample rate before opening the WAV. Rates from
+  8000 to 192000 Hz are accepted, as in `slopload.py`.
+- `asm6502.py` requires separate files for the assembled program and
+  VICE labels, even if one name is a link to the other.
+- `slopload.py -precomp` checks the deck profile's pulse sets and shift
+  tables, including when adding an alignment signal to a tape side.
+  Empty or malformed tables give a diagnostic and leave the output alone.
+
+Each fix has a regression test in `tests/mastercheck.py`.
+
+## 1.0-rc8 (2026-12-19)
+
+Older faults in the smaller PC tools, found in a review of 1.0-rc7 by
+running each tool on files it can't use. `tools/slopload.py` had lost
+these faults one release candidate at a time; the tools beside it still
+had them, most since 0.21.0 and before. The C64 loader and the tape
+format are unchanged, and a tape comes out as 1.0-rc7 made it but for
+the version in ALIGN's title. Beside the version, three stamp files in
+`build/` change (`slopload.slm.sha256`, `enigma.slm.sha256`,
+`ozgold.slm.sha256`): each records the sources of the tools that prepare
+a tune, four of which are among the files changed here. The tunes
+themselves come out the same.
+
+- None of the smaller tools writes over a file it reads. Given the name
+  of its input as its output, `asm6502.py`, `audio.py`, `bastok.py`,
+  `c64model.py`, `petscii.py`, `picturelm.py`, `prglm.py`,
+  `sidreloc.py`, `sidstrip.py` and `tmpsrc.py` each replaced the input
+  (`petscii.py demo.pet demo.pet` left a module where the screen had
+  been, `asm6502.py game.asm -o game.asm` a program where the source
+  had been). Each now refuses, also through a link to the input and by
+  a second name for it.
+- An output a tool can't write is said in a line, of the name given,
+  before the work is done: in a folder that isn't there, a folder named
+  as the file, a write-protected file. `asm6502.py`, `audio.py`,
+  `bastok.py`, `c64model.py`, `petscii.py`, `picturelm.py`, `prglm.py`,
+  `sidstrip.py`, `tmpsrc.py` and `deckmodel.py -write` gave a Python
+  traceback.
+- An input a tool can't read is said in a line by `asm6502.py`,
+  `bastok.py`, `c64model.py`, `sidfile.py` and `tmpsrc.py` too (no such
+  file, a folder, a file that isn't text or isn't a tune: a traceback
+  each). So are a listing `bastok.py` can't take (a `{name}` it doesn't
+  know, a `{` not closed), a source line `tmpsrc.py` can't, and a number
+  that isn't one after `audio.py -rate`, `sidfile.py -song` and
+  `-frames`, `deckmodel.py -jitter` and `c64model.py`'s options
+  (`c64model.py` with too few names shows its usage). `bastok.py` and
+  `tmpsrc.py` opened their output before they read: a mistyped input
+  name left the output empty, one that was there too. It is kept now.
+- A module's `.parts.json` or a deck's file nested deeper than Python
+  reads (a thousand brackets) is said in a line by `slopload.py`.
+- A sound file with nothing in it (no bytes at all) is said to have no
+  audio samples at once, by `audio.py`, `-info` and `-analyse`. It was
+  handed to GStreamer, whose `gst-launch-1.0` (1.24.2) reports the empty
+  stream and then, on a busy machine, sometimes doesn't end (3 runs of
+  12 here, 11 of 30): the tool waited for it without end. Files with
+  bytes in them that aren't sound end in two seconds, as before.
+
+The checks are one small module, `tools/fileguard.py`, which each of
+these tools asks; `tools/slopload.py` keeps its own. The tools write
+into the file named, as before: nothing is staged. `tests/mastercheck.py`
+has three new tests and two extended (43 in all); the new ones and the
+parts-file test fail on 1.0-rc7's tools, and the empty-file test fails
+there whenever GStreamer doesn't end.
+
+## 1.0-rc7 (2026-12-19)
+
+Four fixes to the PC tools. The C64 loader and the tape format are unchanged.
+
+- A malformed module parts file can no longer silently drop a piece of
+  the program. Each part must name a PRG and set `always` to `true`.
+  A PRG that advertises relocations needs its matching `.parts.json`.
+- A deck profile cannot replace SlopLoad's symbol tables, parts files
+  or program binaries, even through a link with the same extension.
+- The PC tool checks relocation lists before mastering. It requires
+  one list per part, unique integer offsets within each part and bank
+  offsets within the first 32 bytes of the main part. Binary `.lm`
+  modules get the same bounds checks.
+- A multi-side job checks that it can create its temporary directories
+  before replacing the first side. This includes directories reached
+  through links to tape files that do not exist yet.
+
+The regression cases are in `tests/mastercheck.py`.
+
+## 1.0-rc6 (2026-12-19)
+
+Five fixes to the PC tool, found in a review of 1.0-rc5. The C64 loader
+and the tape format are unchanged, and a tape comes out as 1.0-rc5 made
+it but for the version in ALIGN's title.
+
+- A write-protected file is left as it is, and the tool says so. The
+  staged write replaces a file, which a folder allows whatever the
+  file's own permissions say: from 1.0-rc1 a read-only tape was replaced
+  (0.21.0 was refused, writing into it), and from 1.0-rc5 a read-only
+  deck profile too. A master, each side of `-tapeside`, `-calibrate` and
+  `-analyse -out` check before any work, a multi-side job before its
+  first side.
+- A name linked to one of SlopLoad's own files is refused, unless that
+  file ends as the name does. A tape's name linked to
+  `build/modules/show.prg` overwrote it, and every picture's master
+  failed until `tools/build.py` had run again (`petscii_low.prg` was
+  overwritten the same way). A link to a file elsewhere may still have
+  any name.
+- A pipe or a device given as the output is written into. 1.0-rc5 put a
+  plain file in a pipe's place and could not write a profile to
+  `/dev/null` (run as root its replace would have gone through, by the
+  code: not tried).
+- What stops a write is said of the name given: `nodir/deck.json: No such
+  file or directory`, not the staging file's path; a folder given as the
+  output is called one.
+- A module's `.parts.json` that isn't one (not JSON, a part with no
+  `prg`, relocations that aren't `tools/build.py`'s) is said in a line.
+  It gave a Python traceback, in 1.0-rc5 and before.
+
+`tests/mastercheck.py` has a test for each (35 in all); the five new ones
+fail on 1.0-rc5's tools.
+
+## 1.0-rc5 (2026-12-18)
+
+Four fixes to the PC tools. The C64 loader and the tape format are
+unchanged.
+
+- Mastering protects a module's `.parts.json` and the PRGs it names,
+  including those of the second module in a chain. A tape name linked
+  to one of these files is refused.
+- `-analyse` refuses to write the deck profile over the capture, even
+  through a link. It writes the complete profile beside its destination
+  before replacing an existing file, so a failed write leaves it intact.
+- When two KERNAL headers pass their checks but disagree, `-info` says
+  so. If only one matches the length of the loader on tape, it uses that
+  header. Otherwise it shows the first and reports the ambiguity.
+  The inlay tool still requires matching copies.
+- The reader excludes the KERNAL end marker when counting noise in the
+  leader. A burst of exactly 2,000 pulses no longer splits a program in two.
+
+`tests/mastercheck.py` covers all four fixes. The test suites also accept
+`SLOPLOAD_GAMEBASE` for collections outside `~/Documents/GAMEBASE`.
+
+## 1.0-rc4 (2026-12-18)
+
+Three faults of 1.0-rc3's, found in a review of it, and an older one
+that showed while the third was tested. The PC tools and the papers
+only: the loader, the tape format and every tape the tool makes are as
+in 1.0-rc3, and the C64 programs differ in the release they show.
+
+- **The papers name the release they are in.** 1.0-rc3's README still
+  showed `*** SLOPLOAD 1.0-RC2 ***` in three places, which are three
+  chapters of the notes on the documents disk too, and REALTEST.md's
+  first test told its tester to look for SLOPLOAD 1.0-RC2 where the
+  screen says RC3. The release is written into those two papers by
+  hand, eight times. `tools/release.py` and `tools/realkit.py` now stop
+  with the lines that name another release than VERSION's.
+- **A tape isn't written over a `-pages` file.** 1.0-rc3 refuses a
+  tape name that is a link to one of the mastering's own input files,
+  and its README says so of every file the command line names; the
+  pages weren't among the files it looked at, and were overwritten.
+- **`-info`: a small program keeps its blocks.** A block hit by noise
+  comes off the tape as pieces. To keep them in one program, 1.0-rc3
+  let a piece have a header's length of noise before it, 4,040 pulses:
+  more than the whole turbo part after a program of 450 bytes or less
+  at the default speed. So on a tape of several small programs, with
+  noise in one's second loader copy and at the start of the next one's
+  first header, the next program's header pieces were taken for the
+  small program's, which was then listed without its core and blocks
+  (1.0-rc2 listed them). Now what isn't leader between two pieces is
+  noise up to 2,000 pulses, wherever it lies, and a turbo part beyond
+  that: the shortest there can be, a one-byte program's, has some 4,000
+  at any speed, and a test holds it to half as much again as the noise
+  allowed. A longer burst still joins its program where a piece of the
+  block it hit is left: what it took and what is left can't be more
+  than the block. Noise in the leader between a header and its loader
+  made two programs of one, in 1.0-rc3 as in 1.0-rc2, from 257 pulses
+  on; that is one program now.
+- **`-info`: a loader is as long as its header says.** The older
+  fault, in 1.0-rc2 and 1.0-rc3: a header copy that has lost two bytes
+  the same (its name's padding) still passes its check, was taken for
+  a loader by its length, and put the real loader into a program of its
+  own. A block that isn't as long as the header tells is now no good
+  copy, and where no loader is left for that reason the listing says
+  what is there (`a block of 65 bytes is there: its header says 66`);
+  `tools/inlay.py` refuses such a tape as before.
+- `tests/mastercheck.py` has each of them (24 tests), and each fails on
+  1.0-rc3's tools. Of 4,392 damaged copies of a two-program side
+  (bursts of noise, of dense noise and of silence, dropouts and parity
+  errors, one to three a tape), the listing is right for 4,358 whatever
+  the first program's size, from one byte to 6,000; 1.0-rc3's is right
+  for 4,041 with a one-byte program and 4,321 from 700 bytes on, and
+  1.0-rc2's for 2,781. None that either of them lists right is listed
+  wrong now. All 1,565 .tap files at hand list as they did.
+
+## 1.0-rc3 (2026-12-18)
+
+RC3 fixes two ways a tape could overwrite the wrong file in RC2 and
+improves the PC tools' checks on damaged recordings. The C64 loader
+and tape format are unchanged.
+
+- A master refuses to overwrite an input, including a PRG reached through
+  a link. A multi-side job checks every destination before writing the
+  first side. Two sides cannot share a destination.
+- Directory links are followed before resolving `..`. A circular link
+  gives an error and stays intact. A link to a new tape still works.
+- `tools/inlay.py` checks both KERNAL headers and both loader copies.
+  The copies must decode, agree and match the length in the header.
+- `-info` keeps fragments separated by a burst of noise in the same
+  program, including damage near the start or end of a header or loader.
+  It checks odd parity as well as the block checksum and uses the other
+  copy where possible.
+- `-info`, `-analyse` and `tools/audio.py` report an empty WAV in one
+  line and return an error.
+
+The regression cases are in `tests/mastercheck.py`.
+
+## 1.0-rc2 (2026-12-18)
+
+Two things 1.0-rc1's checks refused that 0.21.0 read, both of them what
+a dump of a real cassette looks like; a link given as the tape, which
+1.0-rc1 replaced; and two small tools' tracebacks. The loader, the tape
+format and every tape the tool makes are as in 1.0-rc1.
+
+- **`-info` lists a damaged or part dump.** 1.0-rc1 wanted four KERNAL
+  blocks a program and refused anything else as "not a tape slopload.py
+  made": a dump with a dropout in one copy of a header (the block
+  decodes as two pieces), or a capture begun after the first header. It
+  now lists every program with the blocks that decode, and says under a
+  program's name which of its KERNAL blocks is damaged or missing (the
+  header and the loader are each on the tape twice); a program with no
+  header left is `KERNAL file, its name not known`. The blocks are
+  grouped by what joins them, not by count: a file's four blocks have
+  leader and nothing else between them and come in one order
+  (`taplib.rom_files`). Where neither copy of the loader is left to say
+  how long the core is, the length whose check holds is used. 0.21.0
+  read such dumps but listed them wrongly, the last program's blocks
+  under the first one's name. `tools/inlay.py` still refuses a tape
+  that isn't whole.
+- **A .tap with the wrong size in its header is read.** A capture that
+  was interrupted leaves 0 there, or the whole file's length; the
+  pulses are all in the file. 1.0-rc1 refused it everywhere: `-info`
+  and `-analyse` stopped, and `tools/seamcheck.py` showed a Python
+  traceback. The file's own length is now used, as VICE uses it, and a
+  warning says so. Still refused, as in 1.0-rc1: a file cut inside its
+  header or inside a long pulse, and a version other than 0, 1 and 2.
+  `seamcheck.py` says so in one line for a file it can't read.
+- **A link given as the tape is written through.** 1.0-rc1 writes a
+  tape beside its name and moves it into place once it has passed its
+  checks; where the name was a symbolic link, that put a plain file in
+  the link's place and left the file it pointed to as it was. The tape
+  now goes to the file the link points to (staged beside that file, so
+  the move stays on one filesystem), and the link stays. A file that is
+  there also keeps its permissions: 1.0-rc1 gave it a new file's. Both
+  as 0.21.0 had it, which wrote into the file. A master, a tape side
+  and `-calibrate` alike; a master that fails still leaves everything
+  as it was.
+- **No Python traceback for a file that can't be read.**
+  `tools/audio.py` and `tools/deckmodel.py -read` showed one for a
+  file that isn't a .tap, or isn't there; they say it in a line now and
+  exit with status 1. So do `-info` and `-analyse` for a .wav too short
+  to be one (an `EOFError` until now, in 0.21.0 too).
+- `tests/mastercheck.py` has all of it (11 tests): ten damaged dumps of
+  a two-program side, each listed whole with the right lines; wrong
+  sizes through `-info`, `-analyse` and `seamcheck.py`; links and
+  permissions through a master, a side, `-calibrate` and a failed
+  master; the small tools on files they can't read. Its 1.0-rc1 test
+  that a wrong size is refused is now a test that it is read with a
+  warning.
+- `tests/aligncheck.py --beam` watches until it has seen 40 writes to
+  the picture (four pictures at least, twelve at most). Four pictures
+  alone gave 28 to 38 writes on a clean tape, by the phase the emulated
+  machine started in, and the test wants 30 before it will judge: the
+  C128 case failed on a tape that passed every check, and 0.21.0's tape
+  fails it the same way about one run in four.
+
 ## 1.0-rc1 (2026-12-18)
 
 First release candidate for SlopLoad 1.0. The loader and tape format

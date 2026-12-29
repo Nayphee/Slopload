@@ -12,35 +12,43 @@
 ; It polls the tape (no interrupts, screen off), measures the
 ; pilot to calibrate, and loads the core to $0400 (s1_pages whole
 ; pages, then an xor check byte), then jumps to it. On a bad check
-; byte it turns the border red and waits for the block again, so
-; rewinding a little and pressing play retries.
+; byte, or at a gap in the block (the tape stopped), it turns the border
+; red and waits for the block again, so rewinding a little and pressing
+; play retries.
 ;
 ; RESTORE is locked out from here to the program's start: cia2's timer
-; a interrupt is enabled once and never read, so its first underflow
+; a interrupt is enabled once and never read here, so its first underflow
 ; holds the NMI line low and the key can no longer make an edge on it
 ; (the trick TND's Loader Game Tape Master Kit 3 used). That one NMI
-; goes to an rti; the core's exit releases the line (s1ioi).
+; goes to an rti; the core's exit releases the line (s1ioi). (The core
+; reads it three times a block, and the line is low again within a quantum.)
 ; ------------------------------------------------------------
         incasm "abi.asm"
 
 core = $0400
-s1lo = $02c0                    ; set by tools/build.py
+s1lo = $02a7                    ; set by tools/build.py (up, to end at $02ff)
 
 *=s1lo
 ; ------------------------------------------------------------
 ; s1getb  read one byte (4 pulses of 2 bits, msb first)
 ;   out:  a = byte
 ;   uses: a, x, ld_sr
+;   note: a gap (the tape stopped) or a glitch is no byte's: to s1bad, the
+;         return address left on the stack (nothing here returns past it,
+;         a full stack wraps, and the core sets its own)
 ; ------------------------------------------------------------
 s1getb  lda #1                  ; marker bit, shifted out after 4 pulses
 @pl     sta ld_sr
         jsr s1getp
+        cpx #tb_start
+        bcs @gap
         lda ld_sr
         asl a
         asl a
         ora s1dtab,x
         bcc @pl
         rts
+@gap    jmp s1bad
 
 ; ------------------------------------------------------------
 ; s1getp  wait for the next tape edge and measure the pulse
@@ -60,8 +68,8 @@ s1getp  lda #$10
 s1str   stx $d020               ; border stripes (slopload.py: bit, for a flat border)
         rts
 
-; timer b value -> 2 bits (classes 3,3,3,2,2,1,1,0,0,0,0,0)
-s1dtab  byte 3,3,3,2,2,1,1,0,0,0,0,0
+; timer b value (0 to 10) -> 2 bits
+s1dtab  byte 3,3,3,2,2,1,1,0,0,0,0
 s1_pages byte 3                 ; core length in pages (set by the tool)
 
 ; s1ioi  the core's exit stub calls it in place of the KERNAL's ioinit:
@@ -79,13 +87,14 @@ s1lowend
         word s1                 ; IMAIN: BASIC's idle loop comes here
 
 *=$0351
-s1      sei
-        cld
+s1      sei                     ; (d is clear: BASIC's own loop came here)
         lda #<s1rti             ; an nmi (through the KERNAL's $0318) to an rti
         sta $0318
         lda #>s1rti
         sta $0319
         lda #$7f
+        sta $dc06               ; cia1 tb latch = $ff7f: the stopwatch (the
+                                ; core's: the high byte of 256h is h rounded)
         sta $dc0d               ; no cia interrupts
         sta $dd0d
         lda #$81                ; but cia2's timer a: its first underflow
@@ -95,21 +104,20 @@ s1scr   lda #$0b                ; screen off: no bad lines, no jitter (slopload.
 s1bc    lda #0                  ; the border (slopload.py: a flat border's colour)
         sta $d020
         lda #0
+        sta $fe                 ; as a C64 just switched on has them, and not as
+        sta $ff                 ; BASIC left them: tunes read them and never set them
         sta $dd05               ; cia2 ta latch hi
         sta $dd07               ; cia2 tb latch hi
         lda #tb_start
         sta $dd06
-        lda #$7f                ; cia1 tb latch = $ff7f: the stopwatch (the
-        sta $dc06               ; core's: the high byte of 256h is h rounded)
-        lda #$ff
+        lda #$ff                ; (cia1 tb latch: its high byte)
         sta $dc07
-        lda $01
-        and #$1f                ; cassette motor on
+        lda #$17                ; cassette motor on (the ROMs and the I/O in)
         sta $01
 s1again lda #>core
         sta s1dst+2
         lda s1_pages
-        sta s1left
+        sta ld_cnt
 
 ; ---- find a pilot, measure it, wait for the sync pulse ----
 s1sync  lda #h_def-1
@@ -129,7 +137,7 @@ s1sync  lda #h_def-1
 @n1     cpy #cal_end
         bne @p
         lda #$fe                ; 64 pulses of 4h = 256h cycles (h to 255: no
-        sec                     ; 16-bit overflow at any speed or clock):
+                                ; 16-bit overflow at any speed or clock; c is set):
         sbc $dc07               ; ($ff - hi) = elapsed / 256 = h rounded, less
         sta $dd04               ; 1: the latch for a period of h
         sta ld_cal              ; non-zero: measured
@@ -150,7 +158,7 @@ s1dst   = *
         iny
         bne @ld
         inc s1dst+2
-        dec s1left
+        dec ld_cnt
         bne @ld
         jsr s1getb
         cmp ld_chk
@@ -158,7 +166,7 @@ s1dst   = *
 s1bad   lda #2                  ; red: rewind a little, press play (the tool:
                                 ; pink, 10, where its border is red, s1bc's 2)
         sta $d020
+        lda #$2c                ; and it stays: no lines over it from the next
+        sta s1str               ; pulse on (bit; the core draws its own)
         bne s1again             ; (always)
 s1rti   rti                     ; (the nmi that locks RESTORE out)
-
-s1left  byte 3                  ; pages still to load

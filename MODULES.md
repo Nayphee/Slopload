@@ -71,7 +71,11 @@ share you declare). So:
   multicolour sprite, says 56 (48 and 8 for it; measured 52 on PAL, 53
   on NTSC and a C128, 60 at most), and so does Rubble-Load's plane
   (53 on PAL, 54 on NTSC and a C128, 59 at most). No decimal mode (the
-  loader's interrupt doesn't `cld`).
+  loader's interrupt doesn't `cld`). Never read `$DC0D` or write it: a
+  read clears it, and the tape's edge that just came is lost. Leave
+  `$DD0D` alone too: the loader finds there that the tape was stopped.
+  An index or a pointer that passes them reads them as well, and so do
+  the undocumented three-byte `NOP`s.
 - **Vertical scrolling with care.** Writing `$D011`'s scroll so that a
   bad line starts in the middle of a line (VSP: the rest of the screen
   moves sideways, some C64s crash), or so that two bad lines come one
@@ -239,7 +243,11 @@ A PAL frame is 312 raster lines of 63 cycles (19,656 cycles), an NTSC
 one 263 lines of 65 (17,095). The loader takes up to your share of that
 (35% unless you say otherwise), and the screen's bad lines about 1,000
 cycles more, which leaves you at least about 11,800 cycles a frame on
-PAL and 10,100 on NTSC. NTSC has 60 frames a second to PAL's 50, so a
+PAL and 10,100 on NTSC. With loading lines that go on through your module
+in an effect's own style (`-showstripes` with `-stripes classic`, `thin`,
+`eor` and the like) each of the tape's edges costs 4 to 12 cycles more,
+which the share doesn't count: up to 39% of the frame at a share of 35.
+NTSC has 60 frames a second to PAL's 50, so a
 module ticks 5 frames in 6 there and has the sixth to itself.
 
 The picture is lines 51-250. Draw what moves while the beam is
@@ -543,11 +551,18 @@ writes, in `build/modules/`:
 |---|---|
 | `<name>.prg` | the header and the main part, at its load address |
 | `<name>_low.prg` | the second part, if the module has one |
-| `<name>.parts.json` | the second part, if the module has one: loaded with it (always) |
+| `<name>.parts.json` | the extra parts and relocation tables, where present |
 | `<name>.lm` | the whole module in one file: what the tools take (`-module build/modules/<name>.lm`) |
 
 A module brings no music of its own: the tune is a file of its own,
 chosen when the tape is made (`-sid`).
+When mastering from a PRG, keep the parts file beside it. A module
+whose header has bit 7 set at +27 needs this file even if it has only
+one part. Each extra part has a `prg` filename and `"always": true`.
+The `relocs.lists` array has one list of byte offsets per part, main
+part first. Offsets start at zero and must be unique within the list.
+`relocs.bank` lists bank offsets in the main header (0 to 31).
+
 A path in a parts file is looked for beside the parts file first, then
 in the SlopLoad folder, so the three files can be handed to someone
 else as they are. They master with the module's path in place of a name:

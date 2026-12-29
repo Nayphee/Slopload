@@ -6,6 +6,7 @@ tests compare the two number for number.
     deckmodel.py -write test.tap        the test tape, as DECK-CHECK writes it
     deckmodel.py -read dump.tap [-jitter N]
                                         what DECK-CHECK says of that tape read back
+                                        (-jitter N: a module's, 0 to 64 cycles)
 
 The tape is tools/realtape.py's calibration tape in its form (a leader,
 then a section for each pulse set: a pilot, a sync, a marker of 12 known
@@ -257,7 +258,7 @@ class Reader:
         self.g = self.u = self.wc = self.nwin = 0
         self.wmax, self.wmin = -32768, 32767
         self.i = 0
-        self.prev = 0
+        self.prev = 3               # (the sync: the first known pulse counts as the rest do)
         self.pulses = []
         self.state = 'data'
         for p in self.mk:
@@ -283,20 +284,19 @@ class Reader:
             self.wmin = min(self.wmin, q)
             self.nwin += 1
             self.g = self.u = self.wc = 0
-        if self.i:
-            if k < 3:
-                self.maxpos = max(self.maxpos, d)
-            if k:
-                self.minneg = min(self.minneg, d)
-            if k == 0:
-                self.mindev0 = min(self.mindev0, d)
-            if k == 3:
-                self.maxdev3 = max(self.maxdev3, d)
-            pair = self.prev * 4 + k
-            e = abs(d - self.last[pair])
-            self.sumsq += e * e
-            self.ne += 1
-            self.last[pair] = d
+        if k < 3:
+            self.maxpos = max(self.maxpos, d)
+        if k:
+            self.minneg = min(self.minneg, d)
+        if k == 0:
+            self.mindev0 = min(self.mindev0, d)
+        if k == 3:
+            self.maxdev3 = max(self.maxdev3, d)
+        pair = self.prev * 4 + k
+        e = abs(d - self.last[pair])
+        self.sumsq += e * e
+        self.ne += 1
+        self.last[pair] = d
         self.prev = k
         self.i += 1
 
@@ -485,22 +485,47 @@ def pc_view(pulses, jit=JITTER):
     return res, (max(mod) if mod else None, max(off) if off else None)
 
 
-def main():
+def tool():
+    import fileguard as G
     a = sys.argv[1:]
-    jit = JITTER
-    if '-jitter' in a:
-        i = a.index('-jitter')
-        jit = int(a[i + 1])
-        del a[i:i + 2]
-    if len(a) == 2 and a[0] == '-write':
-        T.tap_write(a[1], tape())
-        print(f"{a[1]}: the test tape, {len(SETS)} pulse sets, {sum(tape()) / T.PAL_HZ:.0f} seconds")
-        return 0
-    if len(a) == 2 and a[0] == '-read':
-        print('\n'.join(report(read(T.tap_read(a[1])), jit)))
-        return 0
-    print(__doc__)
-    return 1
+    if not a or any(x.lower() in ('-h', '-help', '--help') for x in a):
+        print(__doc__)
+        return 0 if a else 1
+    try:
+        given, _ = G.arguments(a, values=('write', 'read', 'jitter'), most=0,
+                               usage='deckmodel.py -write test.tap, or deckmodel.py -read copy.tap [-jitter N]')
+        if ('write' in given) == ('read' in given):
+            raise G.Refused("-write TEST.tap or -read COPY.tap: one of them")
+        for name in ('write', 'read'):
+            if given.get(name, '').startswith('-'):
+                raise G.Refused(f"-{name} needs a file's name, not {given[name]}")
+        jit = JITTER
+        if 'jitter' in given:
+            try:
+                jit = G.whole(given['jitter'])
+            except ValueError:
+                jit = -1
+            if not 0 <= jit <= 64:              # (as DECK-CHECK's line 5 takes it)
+                raise G.Refused("-jitter needs a number, 0 to 64 (cycles)")
+        if 'write' in given:
+            out = given['write']
+            G.output(out)
+            with G.saving(out) as staged:
+                T.tap_write(staged, tape())
+            print(f"{out}: the test tape, {len(SETS)} pulse sets, {sum(tape()) / T.PAL_HZ:.0f} seconds")
+        else:
+            print('\n'.join(report(read(T.tap_either(given['read'])), jit)))
+    except (G.Refused, OSError, ValueError) as ex:  # (a place it can't write, no such file, not a .tap)
+        print(f"deckmodel: {G.said(ex)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main():
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import fileguard as G
+    with G.run():
+        return tool()
 
 
 if __name__ == '__main__':

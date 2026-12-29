@@ -37,9 +37,9 @@ gk_musinit
         lda hminit+1
         sta minit+2
         lda hmplay
-        sta mplayr+1
+        sta mkplay+1
         lda hmplay+1
-        sta mplayr+2
+        sta mkplay+2
         lda hmflags
         sta mflags
         lda hopt                ; the tool's options (-wait, -countdown)

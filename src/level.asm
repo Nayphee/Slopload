@@ -22,7 +22,8 @@
 ;            load's, whose nine xor to $a5, nor that one of these)
 ;   the data, a check byte (the data's xor)
 ; A file before the one wanted is passed over. A tape error (a bad check
-; byte) or a file past the one wanted turns the border red (lverr) and
+; byte, or a gap in the file: the tape stopped) or a file past the one
+; wanted turns the border red (lverr) and
 ; the loader goes on looking: the player rewinds a little, or to the
 ; file. It never gives up.
 ;
@@ -114,6 +115,7 @@ lvsync  lda #h_def-1
         lda #lv_seed
         sta lvchk
 @h      jsr lvgetb
+        bcc lvsync              ; a gap: no header
         sta lvhdr,y
         eor lvchk
         sta lvchk
@@ -139,6 +141,7 @@ lvsync  lda #h_def-1
         lda #0
         sta lvchk
 @ld     jsr lvgetb
+        bcc lvbad               ; a gap: the tape stopped in the file
         eor lvhdr+6
 lvdst   = *
         sta $ffff
@@ -152,6 +155,7 @@ lvdst   = *
         dec lvhdr+5
         bne @ld
         jsr lvgetb
+        bcc lvbad
         cmp lvchk
         beq lvdone
 lvbad   lda #$2c                ; the lines off, the border the error's
@@ -181,7 +185,7 @@ lvdone  lda lvs01               ; (tests stop here: the file is in)
 
 ; ------------------------------------------------------------
 ; lvgetb  read one byte (4 pulses of 2 bits, msb first)
-;   out:  a = byte
+;   out:  a = byte, c set; c clear: a gap or a glitch, no byte
 ;   uses: a, x
 ; lvgetp  wait for the next tape edge and measure the pulse
 ;   out:  x = cia2 timer b (11 - quanta since the last edge)
@@ -190,11 +194,15 @@ lvdone  lda lvs01               ; (tests stop here: the file is in)
 lvgetb  lda #1                  ; marker bit, shifted out after 4 pulses
 @pl     sta lvsr
         jsr lvgetp
+        cpx #tb_start
+        bcs @gap
         lda lvsr
         asl a
         asl a
         ora lvdtab,x
         bcc @pl
+        rts
+@gap    clc
         rts
 
 lvgetp  lda #$10
@@ -208,8 +216,8 @@ lvgetp  lda #$10
 lvstr   stx $d020               ; the border's lines (bit: off)
         rts
 
-; timer b value -> 2 bits (classes 3,3,3,2,2,1,1,0,0,0,0,0)
-lvdtab  byte 3,3,3,2,2,1,1,0,0,0,0,0
+; timer b value (0 to 10) -> 2 bits
+lvdtab  byte 3,3,3,2,2,1,1,0,0,0,0
 
 lvwant  byte 0                  ; the file wanted
 lvcal   byte 0                  ; non-zero once the pilot has been measured

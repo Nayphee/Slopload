@@ -198,7 +198,7 @@ def text_screens(text, name):
             rows.clear()
     for n, line in enumerate(text.replace('\r\n', '\n').replace('\r', '\n').split('\n'), 1):
         line = line.rstrip()
-        if re.fullmatch(r'-{3,}', line.strip()):
+        if re.fullmatch(r' {0,3}-{3,}', line):           # (after four spaces it is kept as it is: a table's rule)
             close()
             continue
         if line.startswith('    '):
@@ -378,7 +378,7 @@ def read_all(path, screen=0):
         if path.lower().endswith('.seq'):
             return seq_screens(raw, name)
         try:
-            return text_screens(raw.decode('utf-8'), name)
+            return text_screens(raw.decode('utf-8-sig'), name)
         except UnicodeDecodeError:
             raise Bad(f"{name}: not text (UTF-8)")
     return [read(path, screen)]
@@ -412,7 +412,7 @@ def read(path, screen=0):
         return _screen(name, w, h, border, bg, case == 1, raw[5:5 + n], raw[5 + n:])
     if low.endswith('.petmate'):
         try:
-            ws = json.loads(raw.decode('utf-8'))
+            ws = json.loads(raw.decode('utf-8-sig'))
             fbs = ws['framebufs']
         except (ValueError, KeyError, TypeError):
             raise Bad(f"{name}: not a Petmate file")
@@ -773,7 +773,7 @@ def options(o, scr):
     counter = None
     if o.get('-counter'):
         try:
-            r, c = (int(x) for x in o['-counter'].split(','))
+            r, c = (whole(x) for x in o['-counter'].split(','))
         except ValueError:
             raise Bad(f"-counter is ROW,COL (such as 24,25), not {o['-counter']}")
         counter = (r, c)
@@ -785,7 +785,7 @@ def options(o, scr):
 
     def num(k, default):
         try:
-            return int(o.get(k) or default)
+            return whole(o.get(k) or default)
         except ValueError:
             raise Bad(f"{k} needs a number, not {o[k]!r}")
     pages = list(scr.get('more') or [])                 # (a text file of several pages)
@@ -795,17 +795,40 @@ def options(o, scr):
                 colours=colours, screech=bool(o.get('-screech')), pages=pages, pagetime=num('-pagetime', 0))
 
 
+def whole(text):
+    """an option's whole number as typed (fileguard.whole: int() also
+    reads 5_0 and the digits of other scripts)"""
+    import fileguard
+    return fileguard.whole(text)
+
+
+def screen_number(opt):
+    try:
+        return whole(opt['-screen'])
+    except ValueError:
+        raise Bad(f"-screen needs a screen's number (0 the first), not {opt['-screen']!r}") from None
+
+
 def parse(argv):
     """the command line's options, as given, and its other arguments:
     (options, the rest)"""
     opt = {'-screen': '0', '-scroll': None, '-scrollrow': None, '-scrollspeed': None, '-scrollcolours': None,
            '-counter': None, '-font': None, '-pages': None, '-pagetime': None}
     rest = []
-    opt['-screech'] = '-screech' in argv
-    argv = [a for a in argv if a != '-screech']
+    opt['-screech'] = False
     i = 0
     while i < len(argv):
-        if argv[i] in opt and i + 1 < len(argv):
+        if argv[i] == '-screech':
+            opt['-screech'] = True
+            i += 1
+        elif argv[i] in opt:
+            if i + 1 == len(argv) or argv[i + 1] in opt or argv[i + 1] in ('-seq', '-info'):
+                raise Bad(f"{argv[i]} needs a value")
+            # (an empty value was taken for the option not given; a message may be blanks)
+            if not (argv[i + 1] if argv[i] == '-scroll' else argv[i + 1].strip()):
+                raise Bad(f"{argv[i]} needs a value: an empty one was given")
+            if argv[i] == '-pages' and any(not x.strip() for x in argv[i + 1].split(',')):
+                raise Bad(f"-pages {argv[i + 1]}: a file's name is missing in the list (FILE,FILE...)")
             opt[argv[i]] = argv[i + 1]
             i += 2
         else:
@@ -818,30 +841,58 @@ def made(path, opt, notes=None):
     """the screen in the file path (its font given, if any) and the module
     with it, for parse()'s options: (screen, parts). tools/build.py makes
     a module that is a screen this way (modules/NAME/NAME.pet)"""
-    scr = read(path, int(opt['-screen']))
+    scr = read(path, screen_number(opt))
     if opt['-font']:
         scr = with_font(scr, opt['-font'])
     return scr, module(scr, **options(opt, scr), notes=notes)
 
 
-def main(argv):
-    if not argv or argv[0] in ('-h', '--help'):
+def tool(argv):
+    if not argv or argv[0] in ('-h', '-help', '--help'):
         print(__doc__)
-        return 1
+        return 0 if argv else 1
     if '-chain' in argv:
         print("petscii: -chain is gone: every module can be first or second in a chain now, and"
               " the mastering tools move it where a chain needs it", file=sys.stderr)
         return 1
-    opt, argv = parse(argv)
+    try:
+        opt, argv = parse(argv)
+        odd = [a for a in argv if a.startswith('-') and a not in ('-info', '-seq')]
+        if odd:
+            raise Bad(f"unknown option {odd[0]}")
+        if not argv or argv[0].startswith('-'):
+            raise Bad("expected an input file")
+        if len(argv) > 1 and argv[1] == '-seq':
+            if len(argv) != 3 or argv[2].startswith('-'):
+                raise Bad("-seq needs one output file")
+        elif len(argv) > 2 or (len(argv) == 2 and argv[1].startswith('-') and argv[1] != '-info'):
+            raise Bad("expected an output file, -info or -seq FILE")
+    except Bad as ex:
+        print(f"petscii: {ex}", file=sys.stderr)
+        return 1
+    import fileguard as G
+    given = [argv[0] if argv else None, opt['-font']]                   # the files this run reads
+    given += [x.strip() for x in str(opt['-pages'] or '').split(',')]
     try:
         if len(argv) >= 3 and argv[1] == '-seq':
-            pages = read_all(argv[0], int(opt['-screen']))
+            G.output(argv[2], given)            # asked before the work: not over a file it reads
+            pages = read_all(argv[0], screen_number(opt))
+            for pg in pages:                    # (what a text file has no code for)
+                if pg['upper'] or pg.get('font'):
+                    raise Bad(f"{pg['name']}: in " + ("a font of its own" if pg.get('font') else "the upper case set")
+                              + ": a C64 text file's pages are shown in the C64's lower and upper case one")
             data = to_seq(pages)
-            open(argv[2], 'wb').write(data)
+            G.write(argv[2], data)
+            lost = [pg for pg in pages if (pg['border'], pg['bg']) != (0, 0)]
+            if lost:
+                print(f"{lost[0]['name']}: its border and background ({lost[0]['border']}, {lost[0]['bg']})"
+                      " aren't in the text file: its pages are on black")
             print(f"wrote {argv[2]}: {len(pages)} pages as a C64 text file, {len(data)} bytes"
                   f" ({-(-len(data) // 254)} blocks)")
             return 0
-        scr = read(argv[0], int(opt['-screen']))
+        if len(argv) >= 2 and argv[1] != '-info':
+            G.output(argv[1], given)
+        scr = read(argv[0], screen_number(opt))
         if opt['-font']:
             scr = with_font(scr, opt['-font'])
         print(f"{scr['name']}: 40 x 25, {describe(scr)}, border {scr['border']}, background {scr['bg']}")
@@ -849,17 +900,24 @@ def main(argv):
             return 0
         notes = []
         parts = module(scr, **options(opt, scr), notes=notes)
-    except (Bad, ValueError) as ex:
+        out = argv[1]
+        data = lm_bytes(parts, relocs(parts))
+        G.write(out, data)
+    except (Bad, ValueError, G.Refused) as ex:
         print(f"petscii: {ex}", file=sys.stderr)
         return 1
     for n in notes:
         print(n)
-    out = argv[1]
-    data = lm_bytes(parts, relocs(parts))
-    open(out, 'wb').write(data)
     print(f"wrote {out}: {len(data)} bytes ({-(-len(data) // 254)} blocks), parts "
           + ', '.join(f"${a:04X}-${a + len(d) - 1:04X}" for a, d in parts))
     return 0
+
+
+def main(argv):
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import fileguard as G
+    with G.run():
+        return tool(argv)
 
 
 if __name__ == '__main__':

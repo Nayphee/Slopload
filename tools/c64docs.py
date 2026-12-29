@@ -134,7 +134,7 @@ def render(md):
         if ln.strip().startswith('<!--'):
             mark = ln.strip()
             i += 1
-            if mark == '<!-- prglm.bas -->':    # (105 lines of BASIC of 80 columns: it is on the disk)
+            if mark == '<!-- prglm.bas -->':    # (110 lines of BASIC of 80 columns: it is on the disk)
                 while not md[i].startswith('```'):
                     i += 1
                 i += 1
@@ -241,7 +241,8 @@ def chapters():
     """[{'group', 'title', 'file', 'lines': [(colour, text)], 'data': bytes}] and the index's bytes"""
     out = []
     for doc, group, spans in SOURCES:
-        md = open(os.path.join(ROOT, doc)).read().splitlines()
+        with open(os.path.join(ROOT, doc), encoding='utf-8') as f:
+            md = f.read().splitlines()
         if spans:
             keep = []
             for a, b in spans:
@@ -289,7 +290,13 @@ def chapters():
     return out, bytes(idx)
 
 
-def main():
+def main(argv):
+    if argv and argv[0].lower() in ('-h', '-help', '--help'):
+        print(__doc__)
+        return 0
+    if len(argv) > 1 or argv and (argv[0].startswith('-') or os.path.exists(argv[0]) and not os.path.isdir(argv[0])):
+        print("c64docs: one folder to write the chapters into, or nothing (c64docs.py [OUTDIR])", file=sys.stderr)
+        return 1
     ch, idx = chapters()
     blocks = lambda n: -(-n // 254)
     for c in ch:
@@ -298,12 +305,17 @@ def main():
     total = sum(blocks(len(c['data'])) for c in ch) + blocks(len(idx))
     print(f"{len(ch)} chapters, {sum(len(c['data']) for c in ch)} bytes, {total} blocks with the index"
           f" ({len(idx)} bytes)")
-    if len(sys.argv) > 1:
-        os.makedirs(sys.argv[1], exist_ok=True)
-        open(os.path.join(sys.argv[1], 'notes.idx'), 'wb').write(idx)
-        for c in ch:
-            open(os.path.join(sys.argv[1], c['file']), 'wb').write(c['data'])
+    if argv:
+        try:
+            os.makedirs(argv[0], exist_ok=True)
+            for name, data in [('notes.idx', idx)] + [(c['file'], c['data']) for c in ch]:
+                with open(os.path.join(argv[0], name), 'wb') as f:
+                    f.write(data)
+        except OSError as ex:
+            print(f"c64docs: {ex.filename or argv[0]}: {ex.strerror or ex}", file=sys.stderr)
+            return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main(sys.argv[1:]))

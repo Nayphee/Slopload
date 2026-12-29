@@ -72,13 +72,14 @@ musicgo lda #0
 @in     lda gk_opt              ; a chain's second module (+28 bit 4): the
         and #gk_chain           ; tune is playing already, started by the
         bne @on                 ; module before: it plays on
+        tax                     ; (x and y 0, and c clear for a sid's: as
+        tay                     ; its trial on the pc, or sid-slm's, called it)
         lda hsong
         jsr minit
 @on     lda gk_opt              ; (once: S starts it again from its start)
         and #$ff-gk_chain
         sta gk_opt
-        lda #1
-        sta musicon
+        inc musicon             ; (1)
 @x      rts
 
 ; the music's entry points (from the header: gk_musinit): minit, and
@@ -90,7 +91,11 @@ mplay   lda #0                  ; (the module plays it now: gk_keep done)
         lda gk_fade
         beq mplayr
         jmp fade
-mplayr  jmp $c003
+mplayr  lda #0                  ; (as its trial calls it: a, x and y 0, c clear.
+        tax                     ; some tunes go by what they find there)
+        tay
+        clc
+mkplay  jmp $c003
 gk_fade byte 0                  ; 1: fading out (gk_exit)
 mstop   lda mflags
         lsr a
@@ -107,7 +112,6 @@ gk_opt  byte 0                  ; header +28: the tool's options (gk_musinit)
 gk_kon  byte 0                  ; gk_keep on: a tune playing on (+28 bit 4) until mplay
 gk_kl   byte 0                  ; ... the raster line it last saw (low byte, bit 8 as $80)
 gk_kh   byte 0
-gk_kt   byte 0
 gk_kpl  byte 0                  ; ... set when it plays (gk_kend)
 gk_blk  byte 0                  ; header +26: the program's blocks, or with -timeleft
                                 ; the seconds they take (gk_musinit)
@@ -129,8 +133,7 @@ soundkey
         lda musicon
         beq @on
         jsr mstop
-        lda #0
-        sta musicon
+        dec musicon             ; (0)
 @x      rts
 @on     jmp musicgo
 
@@ -169,11 +172,9 @@ gk_keep pha
         beq @x
         txa
         pha
-@rd     lda $d012               ; the line: bit 8, low byte (read again if
-        sta gk_kt               ; it moved on meanwhile)
-        lda $d011
-        ldx $d012
-        cpx gk_kt
+@rd     ldx $d012               ; the line: bit 8, low byte (read again if
+        lda $d011               ; it moved on meanwhile)
+        cpx $d012
         bne @rd
         and #$80
         cmp gk_kh               ; lower than the line last seen: a new frame
@@ -182,8 +183,7 @@ gk_keep pha
 @h      stx gk_kl
         sta gk_kh
         bcs @r
-        lda #1                  ; (played: gk_kend)
-        sta gk_kpl
+        inc gk_kpl              ; (played: gk_kend)
         tya
         pha
         jsr mplayr
@@ -233,8 +233,7 @@ startkey
         bne @up
         lda spc
         bne @x                  ; held already
-        lda #1
-        sta spc
+        inc spc                 ; (1)
 @go     lda #1
         sta exitreq
 @x      rts

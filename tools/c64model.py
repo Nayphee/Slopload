@@ -4,6 +4,7 @@
 
     c64model.py program.prg out.tap [-module NAME|FILE.lm|none] [-slm TUNE.slm]
                 [-speed N] [-start HEX] [-name NAME] [-nostops] [-then FILE.lm]
+                [-phase 1|2]
 
 What shows follows from the module and the tune, as on SlopLoad 64: the
 module (with the tune, if any), the tune alone (the show module, the
@@ -219,6 +220,11 @@ def moved_claims(claims):
             for lo, hi in claims]
 
 
+def module_path(spec):
+    """Use the same file for the output check and the module reader."""
+    return spec if os.path.exists(spec) else os.path.join(BUILD, 'modules', spec + '.lm')
+
+
 def load_lm(spec, moved=None):
     """a module in one file (MODULES.md: each part's address, length
     and bytes, the main part first, then its relocations): its parts,
@@ -235,7 +241,7 @@ def load_lm(spec, moved=None):
         path, rel, rlen = moved['path'], moved['rel'], moved['rlen']
         parts = LR.moved(moved['parts'], rel)
     else:
-        path = spec if os.path.exists(spec) else os.path.join(BUILD, 'modules', spec + '.lm')
+        path = module_path(spec)
         d = open(path, 'rb').read()
         try:
             parts, rel = LR.split(d)
@@ -246,6 +252,8 @@ def load_lm(spec, moved=None):
             raise Refused("not a module (.lm)")
     if not parts or parts[0][1][:4] != b'PLG1' or len(parts[0][1]) < 32:
         raise Refused(f"{os.path.basename(path)}: not a module (no PLG1)")
+    if len(parts) > PARTS_MAX:
+        raise Refused(f"{os.path.basename(path)}: {len(parts)} parts, and SlopLoad 64 takes {PARTS_MAX}")
     a, m = parts[0]
     w = lambda o: m[o] | m[o + 1] << 8
     claim = max(a + len(m), w(10) or 0x10000)
@@ -266,6 +274,7 @@ def load_lm(spec, moved=None):
 
 
 HP_MAX = 0xfffa - 0xd000      # SlopLoad 64's high pool
+PARTS_MAX = 4                 # a module's parts, at most (LMFORMAT.md)
 BL_MAX = 512                  # ... and its buffer for a moved second's relocations where the pool is
                               # full (a first that fills it: a picture)
 
@@ -299,19 +308,35 @@ def slm_music(path):
     """a prepared tune (.slm, version 2: its longest play call in real
     cycles) as SlopLoad 64 holds it"""
     import struct
-    d = open(path, 'rb').read()
+    import sidstrip as SS
+    with open(path, 'rb') as f:
+        d = f.read()
+    name = os.path.basename(path)
     if d[:4] != b'SLM2':
-        raise Refused(f"{os.path.basename(path)}: not a version 2 .slm")
-    load, n, init, play, song, flags, pp, pn, pc = struct.unpack('<HHHHBBHHH', d[4:20])
-    zp = {a for a in range(256) if d[20 + (a >> 3)] >> (a & 7) & 1}
-    k = d[52]
-    ws = [struct.unpack('<HH', d[53 + 4 * i:57 + 4 * i]) for i in range(k)]
-    o = 53 + 4 * k
-    nr = struct.unpack('<H', d[o:o + 2])[0]
-    relocs = list(struct.unpack(f'<{nr}H', d[o + 2:o + 2 + 2 * nr]))
+        raise Refused(f"{name}: not a version 2 .slm")
+    try:
+        load, n, init, play, song, flags, pp, pn, pc = struct.unpack('<HHHHBBHHH', d[4:20])
+        zp = {a for a in range(256) if d[20 + (a >> 3)] >> (a & 7) & 1}
+        k = d[52]
+        ws = [struct.unpack('<HH', d[53 + 4 * i:57 + 4 * i]) for i in range(k)]
+        o = 53 + 4 * k
+        nr = struct.unpack('<H', d[o:o + 2])[0]
+        relocs = list(struct.unpack(f'<{nr}H', d[o + 2:o + 2 + 2 * nr]))
+    except (struct.error, IndexError):
+        raise Refused(f"{name}: a .slm cut short") from None
     o += 2 + 2 * nr + 96
+    data = d[o:o + n]
+    if len(data) != n:
+        raise Refused(f"{name}: a .slm cut short")
     movable = bool(flags & 8) and 0 < nr < 512
-    return dict(load=load, data=d[o:o + n], init=init, play=play, song=song, per_pal=pp, per_ntsc=pn,
+    # what no .slm sidstrip.py or SID-SLM writes holds: a damaged file,
+    # which SlopLoad 64 refuses too ("not a .slm")
+    wrong = SS.slm_wrong(load, n, init, play, pp, pn, ws, relocs if movable else None, nr, zp, song + 1)
+    if wrong is None and k > 16:
+        wrong = f"{k} runs of workspace, 16 at most"
+    if wrong:
+        raise Refused(f"{name}: a damaged .slm ({wrong})")
+    return dict(load=load, data=data, init=init, play=play, song=song, per_pal=pp, per_ntsc=pn,
                 cyc=pc, zp=zp, ws=[tuple(w) for w in ws], relocs=relocs if movable else None)
 
 
@@ -331,7 +356,7 @@ def show_module():
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         for base in (SHOW_BASE, SHOW_BASE + 0x100):
             org, data, labs = B.assemble(os.path.join(os.path.dirname(HERE), 'modules', 'show', 'show.asm'),
-                                         'c64_show', {'showbase': base})
+                                         subst={'showbase': base})
             out.append((data, labs))
     (d0, l0), (d1, _) = out
     cut = l0['drawcode'] - SHOW_BASE            # (a picture's drawing in: never SlopLoad 64's)
@@ -341,13 +366,15 @@ def show_module():
 
 
 def moved(m, at):
-    """a prepared tune moved to at (its relocs: high bytes to add the move to)"""
+    """a prepared tune moved to at (its relocs: high bytes to add the move
+    to); a play routine its init builds outside it stays there"""
     dp = (at - m['load']) >> 8
+    inside = m['load'] <= m['play'] < m['load'] + len(m['data'])
     d = bytearray(m['data'])
     for o in m['relocs']:
         d[o] = (d[o] + dp) & 255
     return dict(m, load=at, data=bytes(d), init=(m['init'] + dp * 256) & 0xffff,
-                play=(m['play'] + dp * 256) & 0xffff, moved_from=m['load'])
+                play=(m['play'] + dp * 256) & 0xffff if inside else m['play'], moved_from=m['load'])
 
 
 def overlaps(r, rs):
@@ -381,15 +408,35 @@ def music_ranges(m):
     return [(m['load'], m['load'] + len(m['data']))] + list(m['ws'])
 
 
-def tune_checks(m):
-    """what any tune must keep to (both modes); the reason, or None"""
+KERNAL_AT = 0x0281              # the KERNAL's variables the exit doesn't set (plan.asm's kvback):
+KERNAL_VARS = bytes([0, 8, 0, 0xa0, 0, 14, 0, 4]) + bytes(29)      # $0281-$02A5, as a cold start has them
+KERNAL_TAPE = 0xb2              # the tape's: its buffer's address, the last file's name and device, the
+KERNAL_FILE = bytes([0x3c, 3, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7])      # motor ($B2-$C0), as a LOAD from it has
+
+
+def kernal_back(m):
+    """those of them the tune writes: blocks that load again after it"""
+    if m is None:
+        return []
+    out = []
+    if any(overlaps(r, [(KERNAL_AT, KERNAL_AT + len(KERNAL_VARS))]) for r in m['ws']):
+        out.append((KERNAL_AT, KERNAL_VARS))
+    if any(KERNAL_TAPE <= a < KERNAL_TAPE + len(KERNAL_FILE) for a in m['zp']):
+        out.append((KERNAL_TAPE, KERNAL_FILE))
+    return out
+
+
+def tune_checks(m, module=False, chain=False):
+    """what any tune must keep to (tunechk); the reason, or None. module:
+    beside one (its scratch, $0200-$0258), chain: two (the switch)"""
     end = m['load'] + len(m['data'])
     if len(m['data']) > TUNE_MAX:
         return f"it is {len(m['data'])} bytes: 4096 at most"
     if overlaps((m['load'], end), [(0, 0x800), (0xd000, 0xe000), (0xfffa, 0x10000)]):
         return f"it sits at ${m['load']:04X}-${end - 1:04X}: the loader's memory or I/O"
     for lo, hi in m['ws']:
-        if overlaps((lo, hi), [(0, 0x200), (0x400, 0x800), (0xfffa, 0x10000)]):
+        if overlaps((lo, hi), [(0, 0x259 if module else 0x200), (0x2f9, 0x300), (0x400, 0x800), (0xfffa, 0x10000)]
+                    + ([(S.CHAIN_AT, 0x400)] if chain else [])):
             return f"it writes ${lo:04X}-${hi - 1:04X}, the loader's memory"
     return None
 
@@ -487,7 +534,7 @@ def setup(show, game=None, music=None, prog=(0x0801, 0x0802), wait=False, fade=F
         raise Refused(f"this show needs music")
     m = music
     if m is not None:
-        why = tune_checks(m)
+        why = tune_checks(m, show == 'module', then is not None and show == 'module')
         if why:
             raise Refused(why)
     if then is not None and show != 'module':
@@ -706,6 +753,10 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
         live_r = nl
     live_r.sort()
     later_r.sort()
+    # (cut at every claim's edge, as addparts does: a chain's second whose
+    # part is copied in over the first's memory has one inside the first's)
+    for at in sorted({x for c in claims for x in c}):
+        later_r = [r for lo, hi in later_r for r in (((lo, at), (at, hi)) if lo < at < hi else ((lo, hi),))]
 
     def chunks(rs, data, base):
         out = []
@@ -815,6 +866,10 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
         done += len(d)
     done = 0
     later = chunks(later_r, prg, prg_addr)
+    back = kernal_back(su['music'])     # (after them all)
+    if back and len(blocks) + len(lb) + len(later) + len(back) > 40:
+        raise Refused("too many blocks")
+    later += back
     for i, (a, d) in enumerate(lb):
         fl = 0
         if i == len(lb) - 1:
@@ -824,7 +879,8 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
         done += len(d)
     for i, (a, d) in enumerate(later):
         blocks.append(dict(addr=a, data=d, flags=T.F_LAST if i == len(later) - 1 else 0, kind='later',
-                           pilot_s=PILOT_RESUME if i == 0 else PILOT_RESTART, prog=255))
+                           pilot_s=PILOT_RESUME if i == 0 else PILOT_RESTART,
+                           prog=0 if back and i == len(later) - 1 else 255))
     first_later = len(blocks) - len(later)
     for i, b in enumerate(blocks):
         b['seq'] = i
@@ -943,46 +999,103 @@ def pulses(p):
     return out
 
 
+def disk_sized(n):
+    """taplib's disk_sized as the C64 tool works it out (c64/ioprg.asm,
+    taphead), from the file's length in three bytes: 257 divides it when
+    the first and the third come to the middle one. (A few more lengths
+    than taplib's, where that sum goes past a byte)"""
+    return n & 255 == 0 or ((n & 255) + (n >> 16) - (n >> 8)) & 255 == 0
+
+
 def tap_bytes(pu):
     """a .tap (version 1) as the C64 tool writes it: each pulse
-    (pulse + 4) // 8, all under 2,048 cycles"""
+    (pulse + 4) // 8, all under 2,048 cycles; a short pulse more before
+    them, or two, where the file would be a disk image's size"""
     body = bytes((c + 4) // 8 for c in pu)
+    while disk_sized(20 + len(body)):
+        body = bytes([T.ROM_S // 8]) + body
     assert all(0 < c < 2048 for c in pu)
     return b'C64-TAPE-RAW' + bytes([1, 0, 0, 0]) + len(body).to_bytes(4, 'little') + body
 
 
-def main(argv):
-    o = dict(module='crossy', slm=None, speed=0, start=None, autorun=False, name=None,
-             phase='2', stops=True, then=None)
-    pos = []
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a in ('-module', '-slm', '-speed', '-start', '-name', '-phase', '-then'):
-            o[a[1:]] = argv[i + 1]
-            i += 2
-        elif a == '-nostops':
-            o['stops'] = False
-            i += 1
-        else:
-            pos.append(a)
-            i += 1
-    d = open(pos[0], 'rb').read()
-    addr, prg = d[0] | d[1] << 8, d[2:]
-    music = slm_music(o['slm']) if o['slm'] else None
-    show = 'module' if o['module'] != 'none' else 'music' if music else 'none'
-    start = int(o['start'], 16) if o['start'] else (None if addr == 0x0801 else addr)
-    p = plan(addr, prg, show, o['module'], music, int(o['speed']), start, o['autorun'],
-             o['name'] or os.path.splitext(os.path.basename(pos[0]))[0].upper(), int(o['phase']),
-             o['stops'], then=o['then'])
-    pu = pulses(p)
-    open(pos[1], 'wb').write(tap_bytes(pu))
+USAGE = 'c64model.py program.prg out.tap [options]'
+
+
+def tool(argv):
+    import fileguard as G
+    try:
+        given, pos = G.arguments(argv, flags=('nostops',), least=2, most=2, usage=USAGE,
+                                 values=('module', 'slm', 'speed', 'start', 'name', 'phase', 'then'))
+    except G.Refused as ex:
+        print(f"c64model: {ex}", file=sys.stderr)
+        return 1
+    if 'h' in given:
+        print(__doc__)
+        return 0
+    o = dict(module='crossy', slm=None, speed='0', start=None, name=None, phase='2', then=None)
+    o.update((k, v) for k, v in given.items() if k != 'nostops')
+    stops = 'nostops' not in given
+    try:
+        speed, phase = G.whole(o['speed'], hexes=False), G.whole(o['phase'], hexes=False)
+    except ValueError:
+        print("c64model: -speed and -phase need a number", file=sys.stderr)
+        return 1
+    at = o['start']
+    if at is not None:                          # (C000, $C000 or 0xC000)
+        at = at.strip()
+        at = at[1:] if at[:1] == '$' else at[2:] if at[:2].lower() == '0x' else at
+    try:                                        # what it can't read or write: said in a line
+        if at is not None and (not at or at.strip('0123456789abcdefABCDEF') or int(at, 16) > 0xffff):
+            raise G.Refused("-start needs a 16-bit address in hex (0000 to FFFF)")
+        if speed not in S.SPEEDS:               # (SlopLoad 64's line 6 takes no other)
+            raise G.Refused(f"-speed must be {S.SPEED_MIN} to {S.SPEED_MAX}")
+        if phase not in (1, 2):
+            raise G.Refused("-phase is 1 (each speed's one pulse set) or 2 (the quickest coding for each block)")
+        if o['then'] and o['module'] == 'none':
+            raise G.Refused("-then goes with a module: a second module follows a first")
+        inputs = [pos[0], o['slm']]
+        if o['module'] != 'none':
+            inputs.append(module_path(o['module']))
+            if o['then']:
+                inputs.extend([module_path(o['then']), os.path.join(S.ROOT, 'src', 'chain.asm')])
+        elif o['slm']:
+            inputs.append(os.path.join(S.ROOT, 'modules', 'show', 'show.asm'))
+        inputs.extend(os.path.join(BUILD, name) for name in
+                      ('core.bin', 'core.sym.json', 'stage1.sym.json', 'stage1_block.bin', 'stage1_header.bin'))
+        G.output(pos[1], inputs)
+        d = G.read(pos[0])
+        if len(d) < 3:
+            raise G.Refused(f"{pos[0]}: too short for a .prg")
+        addr, prg = d[0] | d[1] << 8, d[2:]
+        if addr < 0x801 or addr + len(prg) > 0xfffa:        # (SlopLoad 64's line 1)
+            raise G.Refused(f"{pos[0]}: ${addr:04X}, {len(prg)} bytes: it must be in $0801-$FFF9")
+        music = slm_music(o['slm']) if o['slm'] else None
+        show = 'module' if o['module'] != 'none' else 'music' if music else 'none'
+        start = int(at, 16) if at is not None else (None if addr == 0x0801 else addr)
+        p = plan(addr, prg, show, o['module'], music, speed, start, False,
+                 o['name'] or os.path.splitext(os.path.basename(pos[0]))[0].upper(), phase,
+                 stops, then=o['then'])
+        pu = pulses(p)
+        G.write(pos[1], tap_bytes(pu))
+    except (G.Refused, S.Fail) as ex:
+        print(f"c64model: {ex}", file=sys.stderr)
+        return 1
+    except OSError as ex:                       # (a module or a tune that isn't there)
+        print(f"c64model: {ex.filename}: {ex.strerror}", file=sys.stderr)
+        return 1
     rom_end = T.rom_decode(pu)[-1][1]
     got = T.decode_turbo([(v + 4) // 8 * 8 for v in pu], rom_end, len(p['core']) // 256)
     ok = len(got) == len(p['blocks']) + 1 and all(b['ok'] for b in got)
     print(f"{pos[1]}: {len(p['blocks'])} blocks, sets boot {p['boot']} live {p['live']},"
           f" {sum(pu) / T.PAL_HZ:.1f} s; self-check {'all decode' if ok else 'FAILED'}")
     return 0 if ok else 1
+
+
+def main(argv):
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import fileguard as G
+    with G.run():
+        return tool(argv)
 
 
 if __name__ == '__main__':

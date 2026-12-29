@@ -78,8 +78,7 @@ def module_at(base):
     import contextlib
     import io
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        org, data, labs = B.assemble(os.path.join(ROOT, 'modules', 'show', 'show.asm'), 'module_show_lm',
-                                     {'showbase': base})
+        org, data, labs = B.assemble(os.path.join(ROOT, 'modules', 'show', 'show.asm'), subst={'showbase': base})
     assert org == base
     return bytes(data), labs
 
@@ -122,7 +121,7 @@ def read_picture(path):
     try:
         d = open(path, 'rb').read()
     except OSError as ex:
-        raise Bad(f"{path}: {ex}")
+        raise Bad(f"{path}: {ex.strerror or ex}")
     la = d[0] | d[1] << 8 if len(d) >= 2 else -1
     for name, (lo, hi), load, hires, bm, scr, col, bg in FORMATS:
         if not lo <= len(d) <= hi:
@@ -207,7 +206,7 @@ def lm_bytes(parts, rel=None):
     return LR.join(parts, relocs(parts) if rel is None else rel)
 
 
-def main(argv):
+def tool(argv):
     o, pos = {}, []
     i = 0
     while i < len(argv):
@@ -219,9 +218,12 @@ def main(argv):
             if i + 1 >= len(argv):
                 print(f"picturelm: {a} needs a value", file=sys.stderr)
                 return 2
+            if not argv[i + 1].strip():         # (an empty one was taken for the option not given)
+                print(f"picturelm: {a} needs a value: an empty one was given", file=sys.stderr)
+                return 2
             o[k] = argv[i + 1]
             i += 1
-        elif a in ('-h', '--help'):
+        elif a in ('-h', '-help', '--help'):
             print(__doc__)
             return 0
         elif a.startswith('-'):
@@ -233,15 +235,24 @@ def main(argv):
     if len(pos) != 2:
         print(__doc__)
         return 2
+    import fileguard as G
     try:
+        G.output(pos[1], [pos[0], o.get('sprite')])     # asked before the work: not over a file it reads
         parts = make(pos[0], o)
-    except Bad as ex:
+        b = lm_bytes(parts, relocs(parts))
+        G.write(pos[1], b)
+    except (Bad, G.Refused) as ex:
         print(f"picturelm: {ex}", file=sys.stderr)
         return 1
-    b = lm_bytes(parts, relocs(parts))
-    open(pos[1], 'wb').write(b)
     print(f"{pos[1]}: {len(b)} bytes; " + ', '.join(f"${a:04X}-${a + len(dd) - 1:04X}" for a, dd in parts))
     return 0
+
+
+def main(argv):
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import fileguard as G
+    with G.run():
+        return tool(argv)
 
 
 if __name__ == '__main__':

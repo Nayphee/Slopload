@@ -9,7 +9,7 @@ range, illegal addressing modes, and reports the assembled byte size.
 Usage:
   python3 asm6502.py source.asm                 # assemble, print listing
   python3 asm6502.py source.asm -o out.prg      # write .prg (load addr + bytes)
-  python3 asm6502.py source.asm --data [--sys]  # BASIC DATA loader (lowercase)
+  python3 asm6502.py source.asm --data [--nosys] # BASIC DATA loader (lowercase)
   python3 asm6502.py source.asm --listing       # address / bytes / source
 
 Supported syntax (prg Studio subset):
@@ -18,7 +18,7 @@ Supported syntax (prg Studio subset):
   @local               local label (scoped to previous non-local label)
   name = expr          equate
   byte 1,$02,%11,'c'   data bytes; text in "..." or '...' also allowed here
-  word $1234,label     little-endian words
+  word $1234,label     little-endian words ('c' a word too; no text)
   text "hello"         PETSCII string (ASCII lower -> PETSCII $41-5A)
   ; comment            to end of line
   #<expr  #>expr       low / high byte immediates
@@ -79,10 +79,15 @@ ILLEGAL = {
  'dop':{'imp':0x80},'top':{'imp':0x0C},     # 1 byte each: the *next* 1 / 2 bytes are the skipped operand
 }
 SIZE = {'imp':1,'acc':1,'imm':2,'zp':2,'zpx':2,'zpy':2,'abs':3,'abx':3,'aby':3,'ind':3,'izx':2,'izy':2,'rel':2}
-DIRECTIVES = {'byte','.byte','word','.word','text','.text','watch','incbin','incasm','operator'}
 COL1_DIRECTIVES = {'incbin','incasm','incdir','include','align','watch','byte','word','text','operator'}
 
 class AsmError(Exception): pass
+
+def address(v, what='an address'):
+    """v, if the 6502 has it"""
+    if not 0 <= v <= 0xFFFF:
+        raise AsmError(f"{what} is $0000 to $FFFF, not {'-' if v < 0 else ''}${abs(v):04X}")
+    return v
 
 def petscii(ch):
     o = ord(ch)
@@ -127,6 +132,8 @@ class Expr:
             if opch:
                 self.tok()
                 r = self.factor()
+                if opch == '/' and not r and not self.undefined:
+                    raise AsmError(f"division by zero in '{self.s}'")
                 v = v * r if opch == '*' else (v // r if r else 0)
             else: return v
     def factor(self):
@@ -243,8 +250,12 @@ def parse_data(op, labels, pc, scope, width):
     if cur.strip(): items.append(cur)
     for it in items:
         it = it.strip()
-        if len(it) >= 2 and it[0] in ('"', "'") and it[-1] == it[0]:
+        # (one pair of quotes: 'z'-'a' is a sum of two characters, not the text z'-'a)
+        if len(it) >= 2 and it[0] in ('"', "'") and it[-1] == it[0] and it.count(it[0]) == 2:
+            if width == 2 and len(it) != 3:
+                raise AsmError(f"a word is a number or one character: {it} (byte or text takes a text)")
             for ch in it[1:-1]: vals.append(petscii(ch))
+            if width == 2: vals.append(0)
             continue
         lo = hi = False
         if it.startswith('<'): lo = True; it = it[1:]
@@ -282,7 +293,7 @@ def assemble(src, illegal=False):
                 label, mnem, operand = split_line(raw)
                 start = pc
                 if mnem == '*=':
-                    e = Expr(operand, labels, pc or 0, scope); v = e.parse()
+                    e = Expr(operand, labels, pc or 0, scope); v = address(e.parse(), 'an origin')
                     if origin is None: origin = v
                     elif v < pc: raise AsmError("*= moves backwards")
                     elif v > pc: out.extend(b'\x00' * (v - pc))
@@ -293,7 +304,7 @@ def assemble(src, illegal=False):
                         raise AsmError(f"label '{label}' defined twice (CBM prg Studio rejects this too)")
                     defs.add((pass_no, key))
                 if mnem == '=':
-                    e = Expr(operand, labels, pc or 0, scope); labels[label] = e.parse()
+                    e = Expr(operand, labels, pc or 0, scope); labels[key] = e.parse()
                     if final and e.undefined:
                         raise AsmError(f"undefined label in equate '{operand}'")
                     listing.append((n, None, b'', raw)); continue
@@ -310,7 +321,9 @@ def assemble(src, illegal=False):
                     code.extend(vals)
                     if final and undef:             # (once 0, in silence: a typed-wrong name in a table)
                         raise AsmError(f"undefined label in '{operand}'")
-                elif mnem in ('watch', 'incbin', 'incasm', 'incdir', 'include', 'align'):
+                elif mnem == 'align':           # (passed over once, and the code after it in the wrong place)
+                    raise AsmError("align isn't known here: *= moves the program counter on")
+                elif mnem in ('watch', 'incbin', 'incasm', 'incdir', 'include'):
                     if mnem in ('incbin', 'incasm', 'include') and final:
                         sys.stderr.write(f"warning line {n}: {mnem} not supported by verifier, skipped (prg studio's incbin is for its editor files; use byte lines for raw binary)\n")
                 elif mnem in ops:
@@ -329,6 +342,8 @@ def assemble(src, illegal=False):
                         mode = next((m for m in modes if m in table), None)
                         if mode is None:
                             raise AsmError(f"illegal addressing mode for {mnem}: '{operand}'")
+                        if final and mode not in ('imm', 'imp', 'acc'):
+                            address(v)
                         if SIZE[mode] == 2 and mode != 'imm' and v > 255 and not undef:
                             raise AsmError(f"{mnem} {operand}: this mode needs a zero-page address, got ${v:04X}")
                         code.append(table[mode])
@@ -341,6 +356,8 @@ def assemble(src, illegal=False):
                 else:
                     raise AsmError(f"unknown mnemonic or directive '{mnem}'")
                 out.extend(code); listing.append((n, pc, bytes(code), raw)); pc += len(code)
+                if final and pc > 0x10000:
+                    raise AsmError(f"the code runs past $FFFF (to ${pc - 1:05X})")
             except AsmError as ex:
                 if final or 'unknown mnemonic' in str(ex) or 'illegal addressing' in str(ex):
                     raise AsmError(f"line {n}: {ex}\n    {raw.rstrip()}")
@@ -372,7 +389,7 @@ def to_basic_data(origin, data, sys_call=True, start_line=10):
         lines.append(s); ln += 10
     return '\n'.join(lines) + '\n'
 
-def main():
+def tool():
     ap = argparse.ArgumentParser()
     ap.add_argument('source')
     ap.add_argument('-o', '--output', help='write .prg')
@@ -383,7 +400,28 @@ def main():
     ap.add_argument('--vice-labels', metavar='FILE', help='write labels as VICE monitor "al" commands (x64 -moncommands FILE)')
     ap.add_argument('--illegal', action='store_true', help='allow stable illegal opcodes (lax, sax, sbx, dcp, isc, slo, rla, sre, rra, anc, alr, arr, dop, top)')
     a = ap.parse_args()
-    src = open(a.source).read()
+    # the files asked first (fileguard.py): a source it can't read and an
+    # output it can't write are said in a line, and neither output may be
+    # the source itself (-o source.asm put the program where the source was)
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import fileguard as G
+    try:
+        for out in (a.output, a.vice_labels):
+            if out:
+                G.output(out, [a.source])
+        if a.output and a.vice_labels:
+            # samefile catches hard links. realpath also works before the
+            # PRG exists, including a dangling link to the new file.
+            def destination(path):
+                return os.path.normcase(os.path.realpath(path))
+            if (destination(a.output) == destination(a.vice_labels) or
+                    (os.path.exists(a.output) and os.path.exists(a.vice_labels)
+                     and os.path.samefile(a.output, a.vice_labels))):
+                raise G.Refused("-o and --vice-labels need different files")
+        src = G.read(a.source, text=True)
+    except G.Refused as ex:
+        print(f"ERROR: {ex}", file=sys.stderr); sys.exit(1)
     try:
         origin, data, labels, listing = assemble(src, illegal=a.illegal)
     except AsmError as ex:
@@ -398,16 +436,28 @@ def main():
     if a.symbols:
         for k, v in sorted(labels.items(), key=lambda kv: kv[1]):
             print(f"{k:<20} ${v:04X}  {v}")
-    if a.output:
-        open(a.output, 'wb').write(to_prg(origin, data)); print(f"wrote {a.output}", file=sys.stderr)
-    if a.vice_labels:
-        with open(a.vice_labels, 'w') as f:
-            for k, v in sorted(labels.items(), key=lambda kv: kv[1]):
-                if '@' in k: continue                      # locals aren't useful in the monitor
-                f.write(f"al {v:04x} .{k.replace('.', '_')}\n")
-        print(f"wrote {a.vice_labels} ({sum('@' not in k for k in labels)} labels)", file=sys.stderr)
+    try:
+        if a.output:
+            G.write(a.output, to_prg(origin, data)); print(f"wrote {a.output}", file=sys.stderr)
+        if a.vice_labels:
+            als = ''.join(f"al {v:04x} .{k.replace('.', '_')}\n"
+                          for k, v in sorted(labels.items(), key=lambda kv: kv[1])
+                          if '@' not in k)                  # locals aren't useful in the monitor
+            G.write(a.vice_labels, als.encode())
+            print(f"wrote {a.vice_labels} ({sum('@' not in k for k in labels)} labels)", file=sys.stderr)
+    except G.Refused as ex:
+        print(f"ERROR: {ex}", file=sys.stderr); sys.exit(1)
     if a.data:
         sys.stdout.write(to_basic_data(origin, data, sys_call=not a.nosys))
+
+def main():
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import fileguard as G
+    with G.run():
+        return tool()
+
 
 if __name__ == '__main__':
     main()

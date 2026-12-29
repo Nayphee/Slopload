@@ -60,6 +60,7 @@ that doesn't decode), more than two sides (an inlay is one cassette's),
 several programs with no -title, more lines or programs than the card
 holds, a picture it can't read.
 """
+import math
 import os
 import sys
 import zlib
@@ -69,6 +70,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 import slopload as S  # noqa: E402
+import fileguard as G  # noqa: E402
 import taplib as T  # noqa: E402
 from modfont import FONT  # noqa: E402
 
@@ -152,6 +154,12 @@ def programs(path):
         out.append(dict(name=name, start=sum(p[:at]) / T.PAL_HZ, seconds=sum(p[at:end]) / T.PAL_HZ,
                         blocks=last, good=True))
         at = end
+        # ALIGN continues with a test signal and a pause after its last
+        # data block. Find the following leader on the recorded tape.
+        if 4 * len(out) < len(rom):
+            at = rom[4 * len(out)][0]
+            while at > end and 0x24 <= p[at - 1] // 8 <= 0x36:
+                at -= 1
     return out, sum(p) / T.PAL_HZ
 
 
@@ -159,9 +167,11 @@ def programs(path):
 
 def thickness(tape):
     t = str(tape).upper().lstrip('C')
-    if not t.isdigit() or not 2 <= int(t) <= 180:
+    # (isdecimal: what int() reads. isdigit also passes "²", which it doesn't)
+    minutes = S.decimal_value(t)
+    if minutes is None or not 2 <= minutes <= 180:
         raise Fail(f"-tape {tape}: a cassette's length, such as C60 or C90")
-    return next(d for most, d in THICK if int(t) <= most)
+    return next(d for most, d in THICK if minutes <= most)
 
 
 def turns(t, d):
@@ -178,16 +188,28 @@ def counter_fit(specs, tape):
     for spec in specs:
         try:
             when, n = spec.split('=')
-            parts = [float(x) for x in when.split(':')]
+            parts = [S.decimal(x) for x in when.split(':')]
             t = parts[0] * 60 + parts[1] if len(parts) == 2 else parts[0] if len(parts) == 1 else None
-            n = float(n)
+            n = S.decimal(n)
         except ValueError:
             t = None
-        if t is None or t <= 0 or n <= 0:
+        if (t is None or not math.isfinite(t) or not math.isfinite(n) or t <= 0 or n <= 0
+                or any(x < 0 for x in parts) or len(parts) == 2 and parts[1] >= 60):
             raise Fail(f"-counter {spec}: a time and what the counter read then, such as 5:00=120")
         pts.append((turns(t, d), n))
-    k = sum(a * n for a, n in pts) / sum(a * a for a, _ in pts)
-    return lambda t: k * turns(t, d)
+    scale = sum(a * a for a, _ in pts)
+    if not scale or not math.isfinite(scale):
+        raise Fail("-counter: time out of range")
+    k = sum(a * n for a, n in pts) / scale
+    if not math.isfinite(k):
+        raise Fail("-counter: reading out of range")
+    def reading(t):
+        value = k * turns(t, d)
+        if not math.isfinite(value):
+            raise Fail("-counter: reading out of range")
+        return value
+
+    return reading
 
 
 # ---------------------------------------------------------------- pictures
@@ -443,6 +465,8 @@ def outside(g, o, title, cover, ttf):
         below = top + 14 * bar
     foot = y1 - px(5.0)
     if o.get('publisher'):
+        if sheet.width(o['publisher'], 2.2, small=True) > inner:
+            raise Fail(f"-publisher \"{o['publisher']}\": too long for the front of the card")
         b = sheet.put('publisher', o['publisher'], 2.2, (fx0 + fx1) // 2, y1 - px(8.0), ink, small=True, align='c')
         foot = b[1] - px(2.0)
     lines, mm = fit_title(sheet, title, inner, 9.0)
@@ -458,6 +482,8 @@ def outside(g, o, title, cover, ttf):
     room = y1 - y0 - 2 * px(4.0)
     if o.get('publisher'):
         pw = sheet.width(o['publisher'], 2.0, small=True)
+        if min(room // pix_cols(len(title)), px(6.0) // 7) >= sheet.least() > (room - pw - px(4.0)) // pix_cols(len(title)):
+            raise Fail(f"-publisher \"{o['publisher']}\": too long for the spine with the title on it")
         sheet.put('spine-publisher', o['publisher'], 2.0, mid + sheet.height(o['publisher'], 2.0, small=True) // 2,
                   y1 - px(4.0), ink, small=True, rot=True, align='r')
         room -= pw + px(4.0)
@@ -582,11 +608,14 @@ def labels(o, title, sides, ttf):
         mm = scale * 7 * 25.4 / o['dpi'] + 1e-6
         sheet.put('label-title', title, mm, x0 + px(3.0), y0 + (band - px(mm)) // 2, ink, side=side)
         foot = y1 - px(5.5)
+        left = x0 + px(3.0)
         if side in by:
             n = len(by[side]['programs'])
             what = (by[side]['programs'][0]['name'] if n == 1 else f"{n} programs") + f", {mmss(by[side]['seconds'])}"
-            sheet.put('label-foot', what, 2.2, x0 + px(3.0), foot, (0, 0, 0), small=True, side=side)
+            left = sheet.put('label-foot', what, 2.2, left, foot, (0, 0, 0), small=True, side=side)[2] + px(2.0)
         if o.get('publisher'):
+            if sheet.width(o['publisher'], 2.2, small=True) > x1 - px(3.0) - left:
+                raise Fail(f"-publisher \"{o['publisher']}\": too long for a label, beside what is on the side")
             sheet.put('label-publisher', o['publisher'], 2.2, x1 - px(3.0), foot, (0, 0, 0), small=True, align='r',
                       side=side)
     return sheet, boxes
@@ -631,7 +660,7 @@ def write_pdf(path, images, dpi, paper, title):
     for a in at:
         out += b"%010d 00000 n \n" % a
     out += b"trailer\n<< /Size %d /Root 1 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, info, xref)
-    open(path, 'wb').write(out)
+    G.write(path, bytes(out))
 
 
 def parse(argv):
@@ -654,6 +683,10 @@ def parse(argv):
                 v = argv[i + 1]
                 i += 1
                 k = 'colours' if k == 'colors' else k
+                # (an empty title, picture or font was taken for none given; a
+                # line of text and the publisher's may be empty: nothing printed)
+                if not v.strip() and k not in ('text', 'publisher'):
+                    raise Fail(f"{a} needs a value: an empty one was given")
                 if k in ('text', 'counter'):
                     o[k].append(v)
                 else:
@@ -681,8 +714,8 @@ def make(out, taps, o):
     if len(taps) > 2:
         raise Fail(f"{len(taps)} tapes: an inlay is one cassette's, two sides at most (make one for each cassette)")
     try:
-        dpi = int(o['dpi'])
-        flap = float(o['flap'])
+        dpi = S.whole(o['dpi'], hexes=False)
+        flap = S.decimal(o['flap'])
     except ValueError:
         raise Fail("-dpi and -flap take numbers")
     if not 300 <= dpi <= 1200:
@@ -690,7 +723,7 @@ def make(out, taps, o):
     if not 10 <= flap <= 30:
         raise Fail(f"-flap {o['flap']}: 10 to 30 mm")
     try:
-        cols = [int(x) for x in str(o['colours']).split(',')]
+        cols = [S.whole(x, hexes=False) for x in str(o['colours']).split(',')]
     except ValueError:
         cols = []
     if len(cols) != 2 or not all(0 <= c <= 15 for c in cols) or cols[0] == cols[1]:
@@ -721,6 +754,12 @@ def make(out, taps, o):
         raise Fail(f"-title \"{title}\": the title is drawn in the project's font, which has no "
                    + ' '.join(pix_ok(title)) + " (it has letters, digits and ! % ' , - . : ?)")
     ttf = find_font(o.get('font'))
+    # Pillow can read the font outside Python's open hook. Check all
+    # inputs and all page destinations before saving the first sheet.
+    files = dict(outside=stem + '.png', inside=stem + '-inside.png', pdf=stem + '.pdf')
+    if o.get('labels'):
+        files['labels'] = stem + '-labels.png'
+    G.outputs(files.values(), [*taps, ttf, o.get('picture')])
     text = o['text'] if o['text'] else DEFAULT_TEXT
     o = dict(o, text=text)
     notes = []
@@ -736,27 +775,24 @@ def make(out, taps, o):
     boxes = None
     if o.get('labels'):
         pages['labels'], boxes = labels(o, title, sides, ttf)
-    files = {}
     for name, sheet in pages.items():
-        p = stem + ('' if name == 'outside' else '-' + name) + '.png'
-        sheet.im.save(p, dpi=(dpi, dpi))
-        files[name] = p
-    files['pdf'] = stem + '.pdf'
+        with G.saving(files[name]) as staged:
+            sheet.im.save(staged, dpi=(dpi, dpi))
     write_pdf(files['pdf'], [s.im for s in pages.values()], dpi, PAPERS.get(paper), title)
     return dict(files=files, pages={k: s.im for k, s in pages.items()},
                 placed=[x for s in pages.values() for x in s.placed], geometry=g, sides=sides, title=title,
                 font=ttf, notes=notes, labels=boxes, paper=paper, dpi=dpi, counter=counter, colours=cols)
 
 
-def main(argv):
+def tool(argv):
     try:
         o, pos = parse(argv)
         if not pos:
             print(__doc__)
             return 1
         r = make(pos[0], pos[1:], o)
-    except (Fail, OSError) as ex:
-        print(f"inlay: {ex}", file=sys.stderr)
+    except (Fail, OSError, G.Refused) as ex:
+        print(f"inlay: {G.said(ex)}", file=sys.stderr)
         return 1
     g = r['geometry']
     w, h = g['sheet']
@@ -780,6 +816,12 @@ def main(argv):
     for n in r['notes']:
         print("  " + n)
     return 0
+
+
+def main(argv):
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    with G.run():
+        return tool(argv)
 
 
 if __name__ == '__main__':

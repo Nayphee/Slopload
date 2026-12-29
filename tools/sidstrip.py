@@ -23,8 +23,15 @@ editors' players are. Its name in the .slm is the file's. In short:
     VIC, colour RAM, the CIAs (the loader owns them; a CIA-timed tune's
     timer latch is kept as its play rate), I/O expansion, the loader's
     $0400-$07FF and the CPU's vectors;
+  - an SEI, and a read of a CIA's interrupt register ($DC0D, $DD0D), are taken
+    out the same way: the tape's edges come by that interrupt;
   - then the patched tune is run again: it must touch none of those,
-    and its SID register writes must be exactly the original's.
+    do nothing a tune is refused for (below), and its SID register writes
+    must be exactly the original's;
+  - last, a tune that reads the I/O as it plays goes on for up to 1,024
+    calls with the I/O hidden, as it is while the music fades out, every
+    byte there in turn: it must come back from each call, and do nothing
+    there that a tune is refused for.
 
 -cut keeps only the chosen song's part of the tune. In a tune with many
 songs they share one player, but each song uses only some of the
@@ -41,13 +48,17 @@ a short init of its own that sets again what the tune's init set (the
 zero page it wrote, its SID writes, the CIA's timer), checked to play
 as the whole tune does.
 
-Refused, with the reason: tunes for two or three SID chips, RSID tunes
+Refused, with the reason: a tune that crashes in the simulator (a BRK,
+or a call that never comes back), tunes for two or three SID chips, RSID tunes
 (they take the interrupts), tunes
 with no play routine, a tune that banks I/O out (the loader's interrupt
 could come while it is), one that stores into those places through a
 pointer (that can't be patched), one that calls into the ROMs (they are
-out while the loader runs), and one that uses the loader's zero page
-$02-$0F.
+out while the loader runs), one that uses the loader's zero page
+$02-$0F, one that uses decimal mode at any time (the loader's interrupt
+adds in binary), one that moves the stack pointer to memory of its
+own (the loader's interrupts come on the stack), and one that waits for
+the raster or a timer as it plays.
 
 The .slm file (SlopLoad music), all words little-endian:
    0  "SLM2" (SLM1, before October 2026: byte 18 counted instructions)
@@ -64,9 +75,12 @@ The .slm file (SlopLoad music), all words little-endian:
       word offsets into the tune, each a high byte to add the move to
       name, author, released: 32 bytes each, then the tune's bytes
 """
+import json
 import os
+import random
 import struct
 import sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -83,6 +97,7 @@ GAME_PLAY_MAX = 3700            # cycles a play call may take beside a module (c
 TUNE_MAX = 4096                 # SlopLoad 64's limit (c64model.TUNE_MAX)
 GAME_ZP = (0x10, 0x90)          # a module's zero page (MODULES.md) ...
 MUSIC_ZP = (0x70, 0x80)         # ... less the music player's, which a tune may use
+SCRATCH = (0x0200, 0x0259)      # a module's scratch memory (MODULES.md): not claimed, any module may use it
 
 # stores the loader can't allow
 def harmful(a):
@@ -98,6 +113,11 @@ LEN = {op: MODE_LEN[mode] for op, (mn, mode) in sim6502.DECODE.items()}   # opco
 INDIRECT = {0x81, 0x91}          # sta (zp,x), sta (zp),y
 
 
+class Stop(Exception):
+    """the run ends here: it has done what no tune beside the loader can
+    (StripSim's decimal, moved, acks: breaks() says it)"""
+
+
 class StripSim(F.TuneSim):
     """the tune in the simulator, noting each store's instruction"""
     def __init__(self, t):
@@ -108,10 +128,69 @@ class StripSim(F.TuneSim):
         self.frame = 0
         self.stack_data = set()  # direct stores into $0100-$01ff
         self.mirror_play = set() # play-time stores above $d41f (a second chip)
+        self.masked = False      # it had the interrupts off (sei, or plp or rti)
+        self.seis = set()        # the pcs of its seis
+        self.decimal = None      # the pc that turned decimal mode on (sed, plp or rti): the
+                                 # loader's interrupt adds, and doesn't clear it
+        self.moved = None        # the pc of a txs that put the stack pointer anywhere but back up
+                                 # over its own calls: the loader's interrupt comes on the stack,
+                                 # and wrote over what the tune kept there (or its caller's return)
+        self.reads = {}          # the pcs that read a CIA's interrupt register: which one (icr).
+        self.acks = None         # acks: one that can't be taken out (by an index or a pointer), or
+                                 # in a patched tune
+        self.second = False      # (a patched tune)
+        self.looks = False       # it read the I/O as it played
+        self.other = None        # (faded(): what the I/O reads then)
 
     def step(self):
         self.cur = self.pc
         return super().step()
+
+    def setflags(self, p):
+        # (sim6502's sei, sed, plp and rti)
+        super().setflags(p)
+        if p & 8:
+            self.decimal = self.cur
+            raise Stop
+        if p & 4:
+            self.masked = True
+            if self.mem[self.cur] == 0x78:
+                self.seis.add(self.cur)
+
+    def setsp(self, v):
+        if not self.sp <= v <= self.sp0 - 2:
+            self.moved = self.cur
+            raise Stop
+        super().setsp(v)
+
+    def icr(self, a):
+        """the CIA's interrupt register a read of a reads, or None. $DC0D
+        comes again every 16 bytes to $DCFF, $DD0D to $DDFF, and an index
+        that takes an address on into the next page reads in the page
+        before on its way. Reading one clears it: CIA 1's, and a tape's
+        edge that came just then never gets to the loader; CIA 2's, and the
+        loader doesn't know that the tape was stopped"""
+        if a & 0xfe0f == 0xdc0d:
+            return a & 0xff0f
+        if a & 0xff0f == 0xde0d:
+            mode = sim6502.DECODE[self.mem[self.cur]][1]
+            if (self.x if mode == 'abx' else self.y if mode in ('aby', 'izy') else 0) > a & 0xff:
+                return 0xdd0d
+        return None
+
+    def io(self, a):
+        reg = self.icr(a)
+        if reg:
+            self.reads[self.cur] = reg
+            if self.second or self.other or sim6502.DECODE[self.mem[self.cur]][1] != 'abs':
+                self.acks = self.cur
+                raise Stop
+        if 0xd000 <= a < 0xe000:
+            if self.other:
+                return self.other(a)
+            if self.frame:
+                self.looks = True
+        return super().io(a)
 
     def _wh(self, a, v):
         self.stores.setdefault(self.cur, set()).add(a)
@@ -127,12 +206,28 @@ class StripSim(F.TuneSim):
         super()._wh(a, v)
 
 
-def run(t, song, frames, data=None):
+def run(t, song, frames, data=None, enough=None):
+    """a tune's init and frames play calls (enough(cycles): no more after
+    a call it is true of; nor after what the loader can't have at any time:
+    Stop). What stops it has the run so far (ex.sim)"""
     tt = dict(t)
     if data is not None:
         tt['data'] = data
     s = StripSim(tt)
+    s.second = data is not None
+    try:
+        return _run(s, t, song, frames, enough)
+    except Stop:
+        return s
+    except Exception as ex:
+        ex.sim = s
+        raise
+
+
+def _run(s, t, song, frames, enough):
+    s.worst = s.worst_clk = s.latch = 0
     s.call(t['init'], a=song - 1, limit=5_000_000)
+    s.latch = s.mem[0xdc04] | s.mem[0xdc05] << 8    # (CIA 1 timer A's, as init leaves it)
     worst = worst_clk = 0
     for f in range(frames):
         s.frame = f + 1
@@ -140,11 +235,94 @@ def run(t, song, frames, data=None):
         s.call(t['play'], limit=200_000)
         worst = max(worst, s.cycles - c0)
         worst_clk = max(worst_clk, s.clk - k0)
+        if enough and enough(s.clk - k0 + 6):
+            break
         s.cycles = c0 + F.PAL_FRAME
         s.clk = k0 + F.PAL_FRAME            # the next call a PAL frame on (real cycles)
     s.worst = worst                         # instructions
     s.worst_clk = worst_clk + 6 if frames else 0    # real cycles, the JSR (and RTS) included
     return s
+
+
+HIDDEN = ("waits for the raster or a timer as it plays: when the music fades out at the end, the I/O is hidden from it"
+          " (that is how its volume is turned down), and it would never come back")
+OTHER = " where the I/O reads other bytes than it did (all through the fade-out at the end, when it is hidden from the tune)"
+OTHER_CALLS = 1024
+
+
+def fade(s):
+    """play the tune on, as run() left it, with the I/O out of its sight,
+    as the fade-out plays it (fadekit.asm's fsid). What it reads there is
+    the memory under the I/O, with whatever the program has loaded there:
+    every byte in turn, the same all over it, and then again a byte that
+    goes with the address. (0 and $FF alone let one through that waited
+    while the raster read $55, and the program had $55 there.) What it does
+    is noted in s with what it did before; returns what stopped it, or
+    None"""
+    byte = step = 0
+    read = False
+    logged = len(s.sid_log)
+
+    def other(a):
+        nonlocal read
+        read = True
+        return byte + (a & 255) * step & 255
+    s.other = other
+    try:
+        for _ in range(OTHER_CALLS):
+            read = False
+            s.call(s.t['play'], limit=200_000)
+            if read:
+                byte += 1
+                if byte == 256:
+                    byte, step = 0, step + 1
+                    if step == 2:
+                        break
+    except Exception as ex:
+        return ex
+    finally:
+        s.other = None
+        del s.sid_log[logged:]
+    return None
+
+
+def faded(s):
+    """what is wrong with a tune (s, run()'s) in the fade-out, in words that
+    go after its name, or None: it never comes back, or does what the
+    loader can't have. (One stored in the loader's last bytes when $D011
+    read as anything but the loader's own, and the program never started.)
+    One that never looked at the I/O as it played plays the same there"""
+    ex = fade(s) if s.looks else None
+    if ex and not isinstance(ex, Stop):
+        return calls_out(s) or (HIDDEN if 'cycle limit' in str(ex) else f"doesn't run in the simulator ({ex})" + OTHER)
+    left = sorted(a for a in s.writes if harmful(a))
+    why = breaks(s) or (f"writes ${left[0]:04X}, the loader's," if left else MASKED + "," if s.masked else None)
+    return why and why + OTHER
+
+
+def unset(t, song, frames, data, log):
+    """does the tune (its bytes data) play by memory it never set? Its run
+    had zeros all round it; here is another with bytes of any kind, as the
+    loader and BASIC leave there ($FE and $FF are 0: stage 1 clears them,
+    what most such tunes read). log: the first run's SID writes"""
+    s = StripSim(dict(t, data=data))
+    m = s.mem
+    fill = random.Random(64).randbytes(65536)
+    for lo, hi in ((0x02, 0xfe), (0x200, min(t['load'], 0xd000)), (t['end'], 0xd000), (0xe000, t['load']),
+                   (max(t['end'], 0xe000), 0xfffa)):        # (not the I/O)
+        if lo < hi:
+            m[lo:hi] = fill[lo:hi]
+    m[t['load']:t['end']] = data
+    n = min(frames, UNSET_FRAMES)
+    try:
+        _run(s, t, song, n, None)
+    except Exception:
+        return True
+    return s.sid_log != [w for w in log if w[0] <= n]
+
+
+UNSET = "it reads memory it never sets: where that isn't 0 it may sound different on a C64 than in a SID player"
+UNSET_FRAMES = 3000             # (a minute: a tune that does it does it as it starts)
 
 
 class Refused(Exception):
@@ -175,7 +353,7 @@ def plays_as(tc, log, song, frames, name):
     Refused"""
     import sidreloc as R
     try:
-        s2 = R.play_run(R.TraceSim(tc), tc, song, frames)
+        s2 = R.play_run(R.HearSim(tc), tc, song, frames)
         same = s2.sid_log == log
     except Exception:
         s2, same = None, False
@@ -401,11 +579,15 @@ def prg_rates(calls, ntsc=False):
 
 def prg_opts(init=None, inita=None, play=None, calls=None, clock=None):
     """read_prg's keywords from the tools' options: -init, -inita, -play
-    in hex ($ or not), -calls 1-8, -clock pal or ntsc; Refused for one
+    in hex ($ or 0x before it, or not), -calls 1-8, -clock pal or ntsc; Refused for one
     that isn't right"""
     def hx(v, what, top):
         try:
-            n = int(str(v).strip().lstrip('$'), 16)
+            digits = str(v).strip().lower()
+            digits = digits[1:] if digits[:1] == '$' else digits[2:] if digits[:2] == '0x' else digits
+            if not digits or any(c not in '0123456789abcdefABCDEF' for c in digits):
+                raise ValueError            # (int() reads +ff, f_f and blanks too)
+            n = int(digits, 16)
         except ValueError:
             raise Refused(f"{what} {v}: not a hex number") from None
         if not 0 <= n <= top:
@@ -422,7 +604,8 @@ def prg_opts(init=None, inita=None, play=None, calls=None, clock=None):
             raise Refused("-play 0: a tune needs a play routine")
     if calls is not None:
         try:
-            out['calls'] = int(calls)
+            import fileguard
+            out['calls'] = fileguard.whole(calls)
         except ValueError:
             raise Refused(f"-calls {calls}: a number, 1 to 8") from None
         if not 1 <= out['calls'] <= 8:
@@ -434,9 +617,70 @@ def prg_opts(init=None, inita=None, play=None, calls=None, clock=None):
     return out
 
 
-def strip(path, song=None, frames=15000, cut=False, prg=None):
+def calls_out(s):
+    """the first of breaks()' reasons, which goes before how a run ended:
+    with the ROMs out, a call into one ran into a BRK there, and that was
+    given as the reason"""
+    outside = sorted(a for a in s.outside if a not in s.writes)
+    if not outside:
+        return None
+    a = outside[0]
+    return f"calls code outside itself (${a:04X}...): " + (
+        "the KERNAL or BASIC ROM, which are out while the loader runs" if 0xa000 <= a < 0xc000 or a >= 0xe000 else
+        "it has put none there")
+
+
+MASKED = "turns interrupts off, and the loader reads the tape by them"
+
+
+def reads_icr(s, pc):
+    """a tune's (s, run()'s) read of a CIA's interrupt register, at pc"""
+    if s.reads[pc] == 0xdc0d:
+        return f"reads CIA 1's interrupt register ($DC0D, at ${pc:04X}): that takes the tape's interrupts from the loader"
+    return (f"reads CIA 2's interrupt register ($DD0D, at ${pc:04X}): the loader finds there that the tape was stopped"
+            " in a block, and the read takes that from it")
+
+
+def breaks(s, second=0):
+    """what a tune did in the simulator (s, run()'s) that the loader can't
+    have, in words that go after the tune's name, or None. second: the page
+    of a second SID chip its header has (0: none)"""
+    out = calls_out(s)
+    if out:
+        return out
+    if s.decimal is not None:
+        return f"uses decimal mode (SED, at ${s.decimal:04X}), and the loader's interrupt adds in binary"
+    if s.moved is not None:
+        return (f"moves the stack pointer (TXS, at ${s.moved:04X}): the loader's interrupts come on the"
+                " stack, and would write over what it has there")
+    if s.acks is not None:
+        return reads_icr(s, s.acks)
+    bad_port = sorted(v for v in s.port_values if io_out(v))
+    if bad_port:
+        return (f"banks I/O out (it writes ${bad_port[0]:02X} to $01); the loader's"
+                " interrupt could come while it is")
+    # (an init that clears $d400-$d47f through the mirrors is harmless)
+    if second or s.mirror_play:
+        extra = min(s.mirror_play) if s.mirror_play else second << 4 | 0xd000
+        return (f"is for more than one SID chip (it plays ${extra:04X} as well); a C64"
+                " has one, and those writes would reach it too")
+    clash = sorted(a for a in s.writes if 2 <= a < 0x10)
+    if clash:
+        return f"uses the loader's zero page (${clash[0]:02X}; the loader has $02-$0F)"
+    if any(a >= 0x180 for a in s.stack_data):
+        return f"stores into the stack page (${max(s.stack_data):04X})"
+    return None
+
+
+SONG_MAX = 128                  # init's a is 0-$7F: a module's header has $80 up for no music (+13)
+FRAMES = 15000                  # play calls a tune is tried for (5 minutes of one that plays once a frame)
+
+
+def strip(path, song=None, frames=FRAMES, cut=False, prg=None):
     """the tune at path (a .sid; with prg, read_prg's keywords, a PRG
     tune) made ready: its .slm's fields, or Refused"""
+    if frames < 1:
+        raise Refused("-frames must be positive")
     t = F.read_prg(path, **prg) if prg is not None else F.read(path)
     name = os.path.basename(path)
     if t['rsid']:
@@ -447,36 +691,45 @@ def strip(path, song=None, frames=15000, cut=False, prg=None):
     song = t['start'] if song is None else song
     if not 1 <= song <= max(1, t['songs']):
         raise Refused(f"{name}: no song {song} (it has {t['songs']})")
+    if song > SONG_MAX:
+        raise Refused(f"{name}: song {song}: the loader and the modules can start songs 1 to {SONG_MAX}"
+                      if prg is None else
+                      f"{name}: -inita ${song - 1:02X}: ${SONG_MAX - 1:02X} at most (the loader and the modules"
+                      " take a higher one for no music)")
     cutinfo = None
     if cut:
         t, cutinfo = cut_best(t, song, frames, name)
     try:
         s = run(t, song, frames)
     except Exception as ex:
-        raise Refused(f"{name}: it doesn't run in the simulator ({ex})")
-    outside = sorted(a for a in s.outside if a not in s.writes)
-    if outside:
-        raise Refused(f"{name} calls code outside itself (${outside[0]:04X}...): the KERNAL or BASIC"
-                      " ROM, which are out while the loader runs")
-    bad_port = sorted(v for v in s.port_values if io_out(v))
-    if bad_port:
-        raise Refused(f"{name} banks I/O out (it writes ${bad_port[0]:02X} to $01); the loader's"
-                      " interrupt could come while it is")
-    # (an init that clears $d400-$d47f through the mirrors is harmless)
-    if t['sid2'] or t['sid3'] or s.mirror_play:
-        extra = min(s.mirror_play) if s.mirror_play else (t['sid2'] or t['sid3']) << 4 | 0xd000
-        raise Refused(f"{name} is for more than one SID chip (it plays ${extra:04X} as well); a C64"
-                      " has one, and those writes would reach it too")
-    zp = sorted(a for a in s.writes if 2 <= a < 0x100)
-    clash = [a for a in zp if a < 0x10]
-    if clash:
-        raise Refused(f"{name} uses the loader's zero page (${clash[0]:02X}; the loader has $02-$0F)")
-    if any(a >= 0x180 for a in s.stack_data):
-        raise Refused(f"{name} stores into the stack page (${max(s.stack_data):04X})")
-    # the stores to patch
+        out = calls_out(ex.sim)
+        raise Refused(f"{name} {out}" if out else f"{name}: it doesn't run in the simulator ({ex})")
+    why = breaks(s, t['sid2'] or t['sid3'])
+    if why:
+        raise Refused(f"{name} {why}")
+    # the stores to patch, and its SEIs (an init that turned interrupts off
+    # and left them so stopped the load for good, one that did it for a
+    # while lost the block then loading: the loader's interrupt is the tape),
+    # and its reads of $DC0D (a play routine made from an interrupt's: one a
+    # frame lost an edge every few seconds) and of $DD0D (a stop of the tape
+    # it hid from the loader)
     data = bytearray(t['data'])
     patched = []
-    for pc, addrs in sorted(s.stores.items()):
+    for pc in sorted(set(s.stores) | s.seis | set(s.reads)):
+        if pc in s.seis:
+            if not t['load'] <= pc < t['end'] or data[pc - t['load']] != 0x78:
+                raise Refused(f"{name}: it turns interrupts off in code it built, at ${pc:04X}:"
+                              " it can't be patched, and the loader reads the tape by them")
+            data[pc - t['load']] = 0xea
+            patched.append((pc, None, None))
+            continue
+        if pc in s.reads:                   # (what it read isn't kept: played differently, refused)
+            if not t['load'] <= pc < t['end'] or sim6502.DECODE.get(data[pc - t['load']], ('', ''))[1] != 'abs':
+                raise Refused(f"{name}: in code it built, it " + reads_icr(s, pc))
+            data[pc - t['load']], data[pc - t['load'] + 2] = 0x80, 0xea
+            patched.append((pc, None, s.reads[pc]))
+            continue
+        addrs = s.stores[pc]
         hit = [a for a in addrs if harmful(a)]
         if not hit:
             continue
@@ -497,16 +750,29 @@ def strip(path, song=None, frames=15000, cut=False, prg=None):
         if n == 3:
             data[i + 2] = 0xea              # and a nop
         patched.append((pc, min(hit), max(hit)))
-    # the patched tune: none of those stores, the same SID writes
-    try:
-        s2 = run(t, song, frames, bytes(data))
-    except Exception as ex:
-        raise Refused(f"{name}: patched, it no longer runs ({ex})")
+    # the patched tune: none of those stores, the same SID writes, and all
+    # the first run was looked at for (with its SEI out, a tune that looks at
+    # the interrupt flag goes another way: what it does there counts)
+    s2 = s
+    if patched:
+        try:
+            s2 = run(t, song, frames, bytes(data))
+        except Exception as ex:
+            out = calls_out(ex.sim)
+            raise Refused(f"{name}: patched, it " + (out or f"no longer runs ({ex})"))
+        why = breaks(s2)
+        if why:
+            raise Refused(f"{name}: patched, it {why}")
     left = sorted(a for a in s2.writes if harmful(a))
     if left:
         raise Refused(f"{name}: still writes ${left[0]:04X} once patched")
+    if s2.masked:
+        raise Refused(f"{name} {MASKED}")
     if s2.sid_log != s.sid_log:
         raise Refused(f"{name}: patched, it plays differently (it needed what was taken out)")
+    why = faded(s2)                         # (before what it writes is listed: that may show more)
+    if why:
+        raise Refused(f"{name} {why}")
     # its rate: once a frame, or CIA 1 timer A; a PRG tune's as given
     cia = F.cia_timed(t, song)
     ntsc_tune = t['clock'] == 'NTSC'
@@ -514,7 +780,11 @@ def strip(path, song=None, frames=15000, cut=False, prg=None):
         cia, latch = t['calls'] > 1, None
         hz = (NTSC_FPS if ntsc_tune else PAL_FPS) * t['calls']
     elif cia:
-        latch = s.mem[0xdc04] | s.mem[0xdc05] << 8 if (0xdc04 in s.writes or 0xdc05 in s.writes) else 0
+        # as init sets it; one set only as it plays, as its last call left it
+        # (the loader plays at one rate: a tune that slows down at its end
+        # was played at that speed all through)
+        latch = s.latch or (s.mem[0xdc04] | s.mem[0xdc05] << 8
+                            if (0xdc04 in s.writes or 0xdc05 in s.writes) else 0)
         latch = latch or (DEFAULT_LATCH_NTSC if ntsc_tune else DEFAULT_LATCH)
         hz = (NTSC_HZ if ntsc_tune else PAL_HZ) / (latch + 1)
     else:
@@ -526,7 +796,9 @@ def strip(path, song=None, frames=15000, cut=False, prg=None):
         raise Refused(f"{name} plays {hz:.0f} times a second: more than 8 a frame")
     if max(per_pal, per_ntsc) > 0xffff:
         raise Refused(f"{name} plays {hz:.1f} times a second: 16 at least (its timer is too slow)")
-    ws = [r for r in F.ranges(sorted(a for a in s.writes if 0x200 <= a < 0xd000 or a >= 0xe000))
+    # (what the patched one writes: a store taken out needs no memory)
+    zp = sorted(a for a in s2.writes if 2 <= a < 0x100)
+    ws = [r for r in F.ranges(sorted(a for a in s2.writes if 0x200 <= a < 0xd000 or a >= 0xe000))
           if not (t['load'] <= r[0] and r[1] <= t['end'])]
     # can it move? (the patched tune: trace it, try a move, keep the bytes)
     import sidreloc as R
@@ -544,9 +816,10 @@ def strip(path, song=None, frames=15000, cut=False, prg=None):
     return dict(path=path, name=t['name'], author=t['author'], released=t['released'],
                 load=t['load'], data=bytes(data), init=t['init'], play=t['play'], song=song,
                 songs=t['songs'], clock=t['clock'], cia=cia, latch=latch, hz=hz,
-                per_pal=per_pal, per_ntsc=per_ntsc, play_cycles=s.worst, play_clk=s.worst_clk,
+                per_pal=per_pal, per_ntsc=per_ntsc, play_cycles=s2.worst, play_clk=s2.worst_clk,
                 zp=zp, workspace=ws,
                 patched=patched, frames=frames, relocs=relocs, reloc_why=reloc_why, cut=cutinfo,
+                unset=unset(t, song, frames, bytes(data), s2.sid_log),
                 prg=t.get('prg'),
                 flags=(1 if not ntsc_tune else 0) | (2 if t['clock'] in ('NTSC', 'PAL/NTSC') else 0)
                 | (4 if cia else 0) | (8 if relocs is not None else 0))
@@ -562,6 +835,13 @@ def game_ok(m, claims=((0xe000, 0xfc00),), name='the module'):
         return (f"it uses zero page ${z[0]:02X}, the module's (a tune may use ${MUSIC_ZP[0]:02X}-"
                 f"${MUSIC_ZP[1] - 1:02X} of its $10-$8F)")
     end = m['load'] + len(m['data'])
+    if m.get('relocs') is None:
+        for lo, hi, what in LOADER_AT:
+            if m['load'] < hi and end > lo:
+                return f"it sits in {what} and can't be moved"
+    for lo, hi in m['workspace']:
+        if lo < SCRATCH[1] and hi > SCRATCH[0]:
+            return f"it writes ${lo:04X}-${hi - 1:04X}, a module's scratch memory (${SCRATCH[0]:04X}-${SCRATCH[1] - 1:04X})"
     for lo, hi in ([] if m.get('relocs') is not None else [(m['load'], end)]) + m['workspace']:
         for clo, chi in claims:
             if lo < chi and hi > clo:
@@ -571,6 +851,46 @@ def game_ok(m, claims=((0xe000, 0xfc00),), name='the module'):
     if m['play_clk'] > GAME_PLAY_MAX:
         return (f"its play call takes up to {m['play_clk']} cycles; a module's frame has"
                 f" room for {GAME_PLAY_MAX}")
+    return None
+
+
+# memory of the loader's own while a tune plays (the C64's: plan.asm's
+# tunechk): a tune's workspace keeps out of it
+LOADER_WS = [(0, 0x200, 'zero page and the stack'),
+             (0x2f9, 0x300, "the loader's exit ($02F9-$02FF: stage 1's last bytes, run at the end)"),
+             (0x400, 0x800, 'the core'), (0xfffa, 0x10000, "the CPU's vectors")]
+# ... and its own bytes out of this, where they are if it can't be moved
+LOADER_AT = [(0, 0x800, 'the memory the loader works in ($0000-$07FF)'),
+             (0xd000, 0xe000, 'the I/O ($D000-$DFFF)'), (0xfffa, 0x10000, "the CPU's vectors")]
+
+
+def share(per_pal, per_ntsc, clk, pic=False):
+    """what the loader may take of the CPU beside a tune's play calls (%),
+    and its play calls a frame x 256 (the most of PAL's and NTSC's), in
+    integers as SlopLoad 64 works it out (c64model.show_share): the calls
+    x the longest x 1.3, plus 900, out of an NTSC frame (less a
+    picture's bad lines). Under 25 is too little to load beside it"""
+    calls256 = max(312 * 64 * 256 // per_pal, 263 * 64 * 256 // per_ntsc)
+    avail = 263 * 65 - (1000 if pic else 0)
+    need = clk * calls256 * 13 // 2560 + 900
+    return min(85, 100 * (avail - need) // avail if need < avail else 0), calls256
+
+
+def show_ok(m, pic=True):
+    """can it play while the program loads, alone or with a picture
+    (pic)? None, or why not"""
+    end = m['load'] + len(m['data'])
+    if m.get('relocs') is None:
+        for lo, hi, what in LOADER_AT:
+            if m['load'] < hi and end > lo:
+                return f"it sits in {what} and can't be moved"
+    for lo, hi in m['workspace']:
+        for llo, lhi, what in LOADER_WS:
+            if lo < lhi and hi > llo:
+                return f"it writes ${lo:04X}-${hi - 1:04X}, which overlaps {what}"
+    if share(m['per_pal'], m['per_ntsc'], m['play_clk'], pic)[0] < 25:
+        return (f"it needs {m['play_clk']} cycles {share(m['per_pal'], m['per_ntsc'], m['play_clk'])[1] / 256:.1f}"
+                " times a frame: too much to load beside")
     return None
 
 
@@ -584,7 +904,34 @@ def slp_player(load, data, init, play):
             and data[0] == data[3] == data[6] == 0x4c and bytes(data[10:14]) == b'SLP1')
 
 
+# memory that something else has while a tune plays, each a reason a tune
+# is refused or kept from its place: the loader's, a module's scratch,
+# -screenon's code and the chain's switch (slopload.py's SCREEN_AT2 to the
+# exit, SCREEN_AT to CHAIN_AT, CHAIN_AT to $03FF), the I/O, and the banks a
+# module or a picture is in most often
+TAKEN = [(0x200, SCRATCH[1]), (0x2a7, 0x2f9), (0x334, 0x378), (0x378, 0x400), (0xc000, 0xd000), (0xd000, 0xe000),
+         (0xe000, 0xfffa)] + [(lo, hi) for lo, hi, _ in LOADER_WS]
+
+
+def fewer(ws, taken=TAKEN, most=16):
+    """a workspace's runs, most at the most (what a .slm's readers take):
+    those nearest each other made one, so it names the bytes between
+    them too. Never over memory of taken's that the tune keeps clear of
+    while others are left to join: a tune with a run below $0400 and one
+    at $0800 was given the loader's core as well, and refused as a .slm
+    where the .sid played (1.0-rc19 and before)"""
+    ws = [tuple(r) for r in sorted(ws)]
+    meets = lambda a, b: a[0] < b[1] and b[0] < a[1]
+    clear = [t for t in taken if not any(meets(t, r) for r in ws)]
+    while len(ws) > most:
+        gaps = [(ws[k][1], ws[k + 1][0]) for k in range(len(ws) - 1)]
+        i = min(range(len(gaps)), key=lambda k: (any(meets(gaps[k], t) for t in clear), gaps[k][1] - gaps[k][0]))
+        ws[i:i + 2] = [(ws[i][0], ws[i + 1][1])]
+    return ws
+
+
 def write_slm(path, m):
+    m = dict(m, workspace=fewer(m['workspace'], TAKEN + [(m['load'], m['load'] + len(m['data']))]))
     zp = bytearray(32)
     for a in m['zp']:
         zp[a >> 3] |= 1 << (a & 7)
@@ -596,11 +943,106 @@ def write_slm(path, m):
            + b''.join(struct.pack('<HH', lo, min(hi, 0xffff)) for lo, hi in m['workspace'])
            + struct.pack('<H', len(m['relocs'] or [])) + b''.join(struct.pack('<H', r) for r in m['relocs'] or [])
            + txt(m['name']) + txt(m['author']) + txt(m['released']) + m['data'])
-    open(path, 'wb').write(out)
+    import fileguard as G
+    G.write(path, out)
+
+
+def slm_wrong(load, n, init, play, per_pal, per_ntsc, ws, relocs, count, zp, song=1):
+    """what no .slm written here or by SID-SLM holds, or None: a damaged
+    file (n: its tune's bytes; count: the bytes to move it lists; relocs:
+    those, None when it can't move). SlopLoad 64 asks the same (ldslm)"""
+    end = load + n
+    if not n:
+        return "no tune in it"
+    if song > SONG_MAX:
+        return f"song {song}: {SONG_MAX} is the last the loader can start"
+    if end > 0x10000:
+        return f"its tune, {n} bytes at ${load:04X}, runs past $FFFF"
+    if not (per_pal and per_ntsc):
+        return "no time between its play calls"
+    if not load <= init < end:
+        return f"its init, ${init:04X}, is outside its tune (${load:04X}-${end - 1:04X})"
+    # (some tunes' init builds their play routine elsewhere: in the workspace)
+    if not (load <= play < end or any(lo <= play < hi for lo, hi in ws) or play in zp):
+        return f"its play routine, ${play:04X}, is outside its tune (${load:04X}-${end - 1:04X}) and workspace"
+    if count > n:
+        return f"{count} bytes to move, in a tune of {n}"
+    if relocs and max(relocs) >= n:
+        return f"a byte to move at {max(relocs)}, past its tune's {n}"
+    if relocs and any(b <= a for a, b in zip(relocs, relocs[1:])):
+        return "its bytes to move are out of order"
+    return None
+
+
+def slm_rates(per_pal, per_ntsc):
+    """do a .slm's two times between play calls go together? They are one
+    rate, on a PAL C64 and on an NTSC one (SID-SLM works them out in whole
+    numbers: one or two off)"""
+    return abs(per_pal * (263 * 64 * NTSC_FPS) / (312 * 64 * PAL_FPS) - per_ntsc) <= 4
+
+
+def slm_trial(t):
+    """a .slm's tune tried as long as a .sid's, for what the file can't be
+    trusted to say: a damaged one's init or play can be an address in the
+    tune and not the right one, and a store in it can go anywhere (a tape
+    was made of one that wrote $02FF on its second call, and its program
+    never started: 1.0-rc20 tried 300 calls, and looked at the first's
+    stores only). Returns (what is wrong with it, or None; whether its
+    first call shows it: a damaged file; what the trial found that the file
+    doesn't list, as read_slm takes it: SID-SLM tries a tune for 3,000
+    calls, -frames for as many as it is given)"""
+    tt = dict(t, end=t['load'] + len(t['data']))
+    listed = lambda a: a in t['zp'] if a < 0x100 else any(lo <= a < hi for lo, hi in t['workspace'])
+    kept = lambda s: sorted(a for a in s.writes if not 0xd400 <= a < 0xd800)      # (the SID's aside)
+    first = True
+    try:
+        for a in kept(run(tt, t['song'], 1)):       # init and one call: any .slm lists these
+            if harmful(a):
+                return f"its tune writes ${a:04X}, the loader's", True, None
+            if not listed(a):
+                return f"its tune writes ${a:04X}, which it doesn't list", True, None
+        first = False
+        # (a call too long to load beside: whoever reads it refuses it for that, and the rest could take hours)
+        s = run(tt, t['song'], FRAMES, enough=lambda c: share(t['per_pal'], t['per_ntsc'], c)[0] < 25)
+    except Exception as ex:
+        return f"its tune doesn't run in the simulator: {ex}", first, None
+    why = breaks(s) or (MASKED if s.masked else reads_icr(s, min(s.reads)) if s.reads else None)
+    if why:
+        return "its tune " + why, False, None
+    bad = [a for a in kept(s) if harmful(a)]
+    if bad:
+        return f"its tune writes ${bad[0]:04X}, the loader's", False, None
+    why = faded(s)
+    if why:
+        return "its tune " + why, False, None
+    more = [a for a in kept(s) if not listed(a)]
+    return None, False, dict(zp=[a for a in more if a < 0x100], workspace=F.ranges([a for a in more if a >= 0x200]),
+                             play_clk=s.worst_clk)
+
+
+_tried = {}                     # (a .slm's bytes: slm_trial()'s; a tape side reads one for each program)
+
+
+def slm_tried(path, d, t):
+    """slm_trial(), or what it said of these bytes before (kept with the
+    stripped tunes, below; a refusal isn't)"""
+    if d in _tried:
+        return _tried[d]
+    name = cache_name(path, 'slm')
+    try:
+        c = json.loads(Path(name).read_text())
+        c = dict(zp=[int(a) for a in c['zp']], workspace=[(int(lo), int(hi)) for lo, hi in c['workspace']],
+                 play_clk=int(c['play_clk']))
+        _tried[d] = None, False, c
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        _tried[d] = slm_trial(t)
+        if _tried[d][0] is None:
+            cache_write(name, _tried[d][2])
+    return _tried[d]
 
 
 def read_slm(path):
-    d = open(path, 'rb').read()
+    d = Path(path).read_bytes()
     if d[:4] not in (b'SLM1', b'SLM2'):
         raise Refused(f"{path}: not a .slm file")
     try:
@@ -609,8 +1051,21 @@ def read_slm(path):
         t = None
     if t is None or len(t['data']) != t['n']:
         raise Refused(f"{path}: a .slm cut short")
-    del t['n']
-    return t
+    n, count = t.pop('n'), t.pop('count')
+    wrong = slm_wrong(t['load'], n, t['init'], t['play'], t['per_pal'], t['per_ntsc'], t['workspace'],
+                      t['relocs'], count, t['zp'], t['song'])
+    if wrong is None and not slm_rates(t['per_pal'], t['per_ntsc']):
+        wrong = "its times between play calls on PAL and on NTSC aren't one rate"
+    if wrong:
+        raise Refused(f"{path}: a damaged .slm ({wrong})")
+    wrong, first, more = slm_tried(path, d, t)
+    if wrong:
+        raise Refused(f"{path}: a damaged .slm ({wrong})" if first else
+                      f"{path}: {wrong} (tried for {FRAMES} play calls: a damaged .slm, or one made with a shorter"
+                      " trial or by an older SlopLoad: make it again with tools/sidstrip.py)")
+    # (what it says of itself, and what it did beside that)
+    return dict(t, zp=sorted(set(t['zp']) | set(more['zp'])), workspace=sorted(t['workspace'] + more['workspace']),
+                play_clk=max(t['play_clk'], more['play_clk']))
 
 
 def _read_slm(path, d):
@@ -625,13 +1080,13 @@ def _read_slm(path, d):
     relocs = list(struct.unpack(f'<{nr}H', d[o + 2:o + 2 + 2 * nr])) if flags & 8 else None
     o += 2 + 2 * nr
     txt = lambda b: b.split(b'\0')[0].decode('latin-1')
-    return dict(path=path, name=txt(d[o:o + 32]), author=txt(d[o + 32:o + 64]), n=n,
+    return dict(path=path, name=txt(d[o:o + 32]), author=txt(d[o + 32:o + 64]), n=n, count=nr,
                 released=txt(d[o + 64:o + 96]), load=load, data=d[o + 96:o + 96 + n], init=init,
                 play=play, song=song + 1, flags=flags, per_pal=pp, per_ntsc=pn, play_clk=pc,
                 play_cycles=None,
                 zp=zp, workspace=[tuple(w) for w in ws], cia=bool(flags & 4), relocs=relocs,
                 reloc_why=None if relocs is not None else "stripped without moving",
-                hz=PAL_FPS * 312 * 64 / pp, patched=[], clock=('NTSC' if not flags & 1 else 'PAL'))
+                hz=PAL_FPS * 312 * 64 / pp if pp else 0.0, patched=[], clock=('NTSC' if not flags & 1 else 'PAL'))
 
 
 def load_music(path, song=None, prg=None):
@@ -653,18 +1108,17 @@ def load_music(path, song=None, prg=None):
 # (about 20 seconds); what comes of it depends only on the file, the song
 # and this code. So it is kept in ~/.cache/slopload/sid (XDG_CACHE_HOME),
 # by the file's SHA-256, the song and the code's, and found there the next
-# time. A refusal isn't kept (it is quick to find again); a cache that
-# can't be written is no cache.
+# time (what a .slm's trial found too: 5 seconds). A refusal isn't kept
+# (it is quick to find again); a cache that can't be written is no cache.
 def cache_name(path, song, prg=None):
     import hashlib
-    import json
-    h = hashlib.sha256(open(path, 'rb').read())
+    h = hashlib.sha256(Path(path).read_bytes())
     if prg is not None:                     # (a PRG tune: how it is called)
         h.update(json.dumps(sorted(prg.items())).encode())
     for src in tool_sources():
-        h.update(open(src, 'rb').read())
+        h.update(Path(src).read_bytes())
     base = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
-    return os.path.join(base, 'slopload', 'sid', f"{h.hexdigest()[:40]}-{song or 0}.json")
+    return os.path.join(base, 'slopload', 'sid', f"{h.hexdigest()[:40]}-{song if song is not None else 'default'}.json")
 
 
 def tool_sources():
@@ -676,7 +1130,6 @@ def tool_sources():
 
 
 def cache_get(path, song, prg=None):
-    import json
     try:
         c = json.load(open(cache_name(path, song, prg)))
     except (OSError, ValueError):
@@ -692,12 +1145,17 @@ def cache_get(path, song, prg=None):
 
 
 def cache_put(path, song, m, prg=None):
-    import json
-    import tempfile
     try:
         name = cache_name(path, song, prg)
+    except OSError:
+        return
+    cache_write(name, dict(m, data=bytes(m['data']).hex()))
+
+
+def cache_write(name, c):
+    import tempfile
+    try:
         os.makedirs(os.path.dirname(name), exist_ok=True)
-        c = dict(m, data=bytes(m['data']).hex())
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(name), suffix='.tmp')
         with os.fdopen(fd, 'w') as fh:
             json.dump(c, fh)
@@ -743,34 +1201,63 @@ def report(m):
     if m['workspace']:
         print(f"  workspace: {', '.join(f'${a:04X}-${b - 1:04X}' for a, b in m['workspace'])}")
     for pc, lo, hi in m['patched']:
+        if lo is None:
+            print(f"  taken out: the {f'read of ${hi:04X}' if hi else 'SEI'} at ${pc:04X} (the loader "
+                  + ("finds there that the tape was stopped)" if hi == 0xdd0d else "reads the tape by interrupts)"))
+            continue
         what = f"${lo:04X}" + (f"-${hi:04X}" if hi != lo else "")
         print(f"  taken out: the store at ${pc:04X} (to {what})")
     if m['relocs'] is not None:
         print(f"  can be moved: {len(m['relocs'])} address bytes (a test move plays the same)")
     else:
         print(f"  plays only where it is: {m['reloc_why']}")
-    why = game_ok(m)
-    print(f"  with the picture and music modes: yes; with a module: {'yes' if not why else 'no, ' + why}")
+    if m.get('unset'):
+        print(f"  note: {UNSET}")
+    alone, beside = show_ok(m), game_ok(m)
+    if alone:
+        beside = alone                              # (the loader's memory is its own beside a module too)
+    print(f"  alone or with a picture: {'yes' if not alone else 'no, ' + alone};"
+          f" with a module: {'yes' if not beside else 'no' if alone else 'no, ' + beside}")
 
 
-def main(argv):
-    if not argv:
+def tool(argv):
+    if not argv or any(a.lower() in ('-h', '-help', '--help') for a in argv):
         print(__doc__)
-        return 1
+        return 0 if argv else 1
     valued = ('-song', '-frames', '-init', '-inita', '-play', '-calls', '-clock')
-    try:
-        song = int(argv[argv.index('-song') + 1]) if '-song' in argv else None
-        frames = int(argv[argv.index('-frames') + 1]) if '-frames' in argv else 15000
-        given = {k[1:]: argv[argv.index(k) + 1] for k in valued[2:] if k in argv}
-    except (ValueError, IndexError):
-        print("sidstrip: -song and -frames need a number, -init -inita -play -calls -clock a value",
-              file=sys.stderr)
+    import fileguard as G
+    pos, opts = [], {}
+    args = iter(argv)
+    for arg in args:
+        if arg in opts:
+            print(f"sidstrip: duplicate option {arg}", file=sys.stderr)
+            return 1
+        if arg in valued:
+            value = next(args, None)
+            if value is None or not value.strip():
+                print(f"sidstrip: {arg} needs a value", file=sys.stderr)
+                return 1
+            opts[arg] = value
+        elif arg == '-cut':
+            opts[arg] = True
+        elif arg.startswith('-'):
+            print(f"sidstrip: unknown option {arg}", file=sys.stderr)
+            return 1
+        else:
+            pos.append(arg)
+    if len(pos) not in (1, 2):
+        print("sidstrip: expected a tune and optionally one output file", file=sys.stderr)
         return 1
-    pos = [a for i, a in enumerate(argv) if not a.startswith('-') and (i == 0 or argv[i - 1] not in valued)]
-    if not pos:
-        print(__doc__)
-        return 1
     try:
+        song = G.whole(opts['-song']) if '-song' in opts else None
+        frames = G.whole(opts.get('-frames', 15000))
+    except ValueError:
+        print("sidstrip: -song and -frames need a number", file=sys.stderr)
+        return 1
+    given = {k[1:]: opts[k] for k in valued[2:] if k in opts}
+    try:
+        if len(pos) > 1:                        # asked before the work: not over the tune it reads
+            G.output(pos[1], [pos[0]])
         prg = None
         if not F.is_sid(pos[0]):                # a PRG tune: called as given
             if song is not None:
@@ -778,18 +1265,29 @@ def main(argv):
             prg = prg_opts(**given)
         elif given:
             raise Refused(f"-{sorted(given)[0]} is for a PRG tune: a .sid says it itself")
-        m = strip(pos[0], song, frames, cut='-cut' in argv, prg=prg)
-    except (Refused, F.Bad) as ex:
+        m = strip(pos[0], song, frames, cut='-cut' in opts, prg=prg)
+    except (Refused, F.Bad, G.Refused) as ex:
         print(f"sidstrip: {ex}", file=sys.stderr)
         return 1
     except OSError as ex:
-        print(f"sidstrip: {pos[0]}: {ex.strerror}", file=sys.stderr)
+        print(f"sidstrip: {G.said(ex)}", file=sys.stderr)
         return 1
     report(m)
     if len(pos) > 1:
-        write_slm(pos[1], m)
+        try:
+            write_slm(pos[1], m)
+        except (OSError, G.Refused) as ex:
+            print(f"sidstrip: {G.said(ex)}", file=sys.stderr)
+            return 1
         print(f"  wrote {pos[1]}")
     return 0
+
+
+def main(argv):
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import fileguard as G
+    with G.run():
+        return tool(argv)
 
 
 if __name__ == '__main__':

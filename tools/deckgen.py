@@ -40,14 +40,19 @@ def tables():
     assert max(ks) < 256
     out.append(f"; the classes summed over each window of {D.WINDOW} known pulses")
     out += asm_bytes('wksum', ks)
-    pairs = len(set(zip(D.WANT, D.WANT[1:])))
+    pairs = len(set(zip([3] + D.WANT, D.WANT)))
     assert pairs == 16
+    # an alignment section's program (slopload.py -align), as its one block's
+    # header has it: its address, its length (pages rounded up)
+    n = os.path.getsize(os.path.join(BUILD, 'align.prg')) - 2
+    out.append("; SlopLoad ALIGN's block: address, length")
+    out += asm_bytes('alhead', [1, 8, n & 255, -(-n // 256)])
     out.append("; equates")
     out.append(f"nsets = {len(D.SETS)}")
     out.append(f"nwin = {len(ks)}")
     out.append(f"nwant = {len(D.WANT)}")
     out.append(f"nseq = {D.NSYM // 4}")
-    out.append(f"nflut = {len(D.WANT) - 1}")
+    out.append(f"nflut = {len(D.WANT)}")
     out.append(f"lfseed = {D.LFSR_SEED}")
     out.append(f"lftaps = {D.LFSR_TAPS >> 8}")
     assert D.LFSR_TAPS & 255 == 0
@@ -59,18 +64,6 @@ def tables():
     out.append(f"ntrail = {D.TRAILER_N}")
     out.append(f"nend = {D.END_N}")
     assert D.GAP_N == 2 and D.LEADER == 256 and len(D.steps()) < 100
-    return out
-
-
-def steps_of(mem, labs):
-    """the writer's steps as DECK-CHECK's mksteps makes them (the tests: from its memory)"""
-    out = []
-    for i in range(100):
-        cnt = mem[labs['stcl'] + i] | mem[labs['stch'] + i] << 8
-        lat = mem[labs['stll'] + i] | mem[labs['stlh'] + i] << 8
-        if not cnt:
-            break
-        out.append((cnt, None if lat >> 8 == 0xff else lat, (lat & 255) // 4 if lat >> 8 == 0xff else None))
     return out
 
 
@@ -94,4 +87,6 @@ def build():
 
 
 if __name__ == '__main__':
+    import fileguard
+    fileguard.no_arguments(__doc__)
     build()

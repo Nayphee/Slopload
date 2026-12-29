@@ -46,8 +46,8 @@
 ; program's: the tape buffer (scat, $0334-$0377: stage 1's header part
 ; ran there and is done with once the core runs, the core's exit stub
 ; goes there only after the modules have stopped, and a chain's switch,
-; src/chain.asm, starts at $0378), and the bytes below stage 1's low
-; part (scat2, $02a7 to s1lo: nothing uses them).
+; src/chain.asm, starts at $0378), and the bytes from $02a7 (scat2,
+; to $02c0: stage 1, whose low part starts there, has finished by then).
 ; ------------------------------------------------------------
 scat = $0334
 scat2 = $02a7

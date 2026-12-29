@@ -105,8 +105,9 @@ fsid    lda $d41b               ; voice 3's oscillator and envelope, as
         lda $d41c
         sta fsv+$21
         sei
-        lda #$10                ; no FLAG interrupt
+        lda #$10                ; no FLAG interrupt (nor one waiting)
         sta $dc0d
+        lda $dc0d
         lda $01
         sta fport
         and #$f8                ; all ram (the motor as it is)
@@ -128,7 +129,9 @@ fsid    lda $d41b               ; voice 3's oscillator and envelope, as
         sta $d41b
         lda fsv+$21
         sta $d41c
-        jsr mplayr
+        cli                     ; (a tune may look: its trial had them on, and
+        jsr mplayr              ; what one does with them off wasn't seen)
+        sei
         ldx #$18
 @cp     lda $d400,x
         ldy fkn,x

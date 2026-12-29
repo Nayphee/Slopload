@@ -42,6 +42,12 @@ FRAMES = 15000                  # 5 minutes of play: a song's rarer paths too
 RMW = {'inc', 'dec', 'asl', 'lsr', 'rol', 'ror', 'dcp', 'isc', 'slo', 'sre', 'rla', 'rra'}
 
 
+# the instructions the trace has nothing to follow in: no address in memory,
+# no register that may hold a high byte moved (a branch, inx, clc ...)
+NO_ADDRESS = {op for op, (mn, mode) in DECODE.items() if mn == 'top' or mode in ('imp', 'acc', 'rel') and mn not in (
+    'rts', 'tax', 'tay', 'txa', 'tya', 'tsx', 'pha', 'php', 'pla', 'jsr')}
+
+
 class Unmovable(Exception):
     pass
 
@@ -85,11 +91,13 @@ class TraceSim(F.TuneSim):
     def step(self):
         m = self.mem
         pc = self.pc
-        op = m[pc]
+        op = m[pc & 0xffff]                     # (code that ran off $FFFF: sim6502 says so)
         if op not in DECODE:
             return super().step()
-        mn, mode = DECODE[op]
         self.code.add(pc)
+        if op in NO_ADDRESS:
+            return super().step()
+        mn, mode = DECODE[op]
         sp0, x, y = self.sp, self.x, self.y
         ea = None
         p1, p2 = (pc + 1) & 0xffff, (pc + 2) & 0xffff
@@ -176,6 +184,20 @@ class TraceSim(F.TuneSim):
         return r
 
 
+class HearSim(F.TuneSim):
+    """the tune, its SID writes alone kept (TraceSim's, without the trace:
+    for a tune played beside another)"""
+    def __init__(self, t):
+        super().__init__(t)
+        self.sid_log = []
+        self.frame = 0
+
+    def _wh(self, a, v):
+        if 0xd400 <= a < 0xd800:
+            self.sid_log.append((self.frame, a & 0x1f, v))
+        super()._wh(a, v)
+
+
 def play_run(sim, t, song, frames):
     """init then frames play calls; the sim, for its log and marks"""
     sim.call(t['init'], a=song - 1, limit=5_000_000)
@@ -185,6 +207,13 @@ def play_run(sim, t, song, frames):
         sim.call(t['play'], limit=200_000)
         sim.cycles = c0 + F.PAL_FRAME
     return sim
+
+
+def stopped(ex, where="it"):
+    """a tune the simulator can't run on (sim6502's RuntimeError: a byte
+    that is no instruction, a call that doesn't come back), as Unmovable:
+    a damaged file's tune, or a moved one whose addresses weren't all found"""
+    return Unmovable(f"{where} doesn't run in the simulator ({ex})")
 
 
 def static_marks(t, code):
@@ -271,6 +300,10 @@ def trace(t, song=None, frames=FRAMES, player=False):
     slp_player): its other ways are run too, as a module runs them (its
     flags byte, +9, at each of PLAYER_FLAGS, then its stop, +6, and a play
     after it), for what only they use; their sound isn't compared"""
+    if song is not None and not 1 <= song <= max(1, t['songs']):
+        raise Unmovable(f"no song {song} (it has {t['songs']})")
+    if frames < 1:
+        raise Unmovable("-frames must be positive")
     if t['rsid'] or not t['play']:
         raise Unmovable("an RSID tune, or one with no play routine: it can't be run here")
     marks, ws, logs, code, cmps = set(), set(), {}, set(), {}
@@ -284,17 +317,20 @@ def trace(t, song=None, frames=FRAMES, player=False):
         outside = [a for a in s.outside if a not in s.writes]
         if outside:
             raise Unmovable(f"it runs code outside itself (${outside[0]:04X}: a ROM)")
-    for sg in songs_of(t, song):
-        s = play_run(TraceSim(t), t, sg, frames)
-        take(s)
-        logs[sg] = s.sid_log
-    for fl in (PLAYER_FLAGS if player else ()):
-        tf = dict(t, data=t['data'][:9] + bytes([fl]) + t['data'][10:])
+    try:
         for sg in songs_of(t, song):
-            s = play_run(TraceSim(tf), tf, sg, PLAYER_FRAMES)
-            s.call(t['load'] + 6, limit=200_000)        # stop
-            s.call(t['play'], limit=200_000)            # (then play does nothing)
+            s = play_run(TraceSim(t), t, sg, frames)
             take(s)
+            logs[sg] = s.sid_log
+        for fl in (PLAYER_FLAGS if player else ()):
+            tf = dict(t, data=t['data'][:9] + bytes([fl]) + t['data'][10:])
+            for sg in songs_of(t, song):
+                s = play_run(TraceSim(tf), tf, sg, PLAYER_FRAMES)
+                s.call(t['load'] + 6, limit=200_000)        # stop
+                s.call(t['play'], limit=200_000)            # (then play does nothing)
+                take(s)
+    except RuntimeError as ex:
+        raise stopped(ex) from None
     marks |= static_marks(t, code)[0]
     marks |= cmp_marks(t, cmps, marks)
     return marks, sorted(ws), logs
@@ -304,10 +340,13 @@ def moved(t, marks, to):
     """the tune moved to address to (a whole number of pages away)"""
     d = (to - t['load']) >> 8
     if (to - t['load']) & 0xff:
-        raise Unmovable("tunes move by whole pages: the new address must end in 00 as the old")
+        raise Unmovable(f"tunes move by whole pages: the new address must end in {t['load'] & 0xff:02X},"
+                        f" as the old (${t['load']:04X}) does")
     data = bytearray(t['data'])
     for a in marks:
         i = a - t['load']
+        if not 0 <= i < len(data):          # (a damaged .slm's list of them)
+            raise Unmovable(f"a byte to move (${a & 0xffff:04X}) is outside the tune")
         data[i] = (data[i] + d) & 0xff
     sh = lambda a: (a + d * 256) & 0xffff if t['load'] <= a < t['end'] else a
     return dict(t, data=bytes(data), load=to, end=to + len(data), init=sh(t['init']), play=sh(t['play']))
@@ -330,7 +369,10 @@ def relocate(t, to, song=None, frames=FRAMES, traced=None):
     check_target(t, to, ws)
     n = moved(t, marks, to)
     for sg, log in logs.items():
-        s = play_run(TraceSim(n), n, sg, frames)
+        try:
+            s = play_run(HearSim(n), n, sg, frames)
+        except RuntimeError as ex:
+            raise stopped(ex, f"moved, song {sg}") from None
         if s.sid_log != log:
             first = next((i for i, (a, b) in enumerate(zip(s.sid_log, log)) if a != b),
                          min(len(s.sid_log), len(log)))
@@ -345,8 +387,14 @@ def move_checked(t, offsets, to, song, frames=1500, workspace=()):
     into it), run beside the unmoved one: the same SID writes, or Unmovable"""
     check_target(t, to, [a for lo, hi in workspace for a in range(lo, hi)])
     n = moved(t, {t['load'] + o for o in offsets}, to)
-    a = play_run(TraceSim(t), t, song, frames).sid_log
-    b = play_run(TraceSim(n), n, song, frames).sid_log
+    try:
+        a = play_run(HearSim(t), t, song, frames).sid_log
+    except RuntimeError as ex:
+        raise stopped(ex) from None
+    try:
+        b = play_run(HearSim(n), n, song, frames).sid_log
+    except RuntimeError as ex:
+        raise stopped(ex, f"moved to ${to:04X}, it") from None
     if a != b:
         raise Unmovable(f"moved to ${to:04X}, it plays differently")
     return n
@@ -378,27 +426,40 @@ def write_psid(path, src_path, n):
     if len(hdr) >= 0x7a:
         hdr[0x78] = 0                       # no free-page information
         hdr[0x79] = 0
-    open(path, 'wb').write(bytes(hdr) + struct.pack('<H', n['load']) + n['data'])
+    import fileguard as G
+    G.write(path, bytes(hdr) + struct.pack('<H', n['load']) + n['data'])
 
 
-def main(argv):
-    if not argv:
-        print(__doc__)
-        return 1
-    opt = lambda k, f=None: argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else f
+def tool(argv):
+    import fileguard as G
+    usage = "sidreloc.py in.sid out.sid -to C000, or sidreloc.py in.sid -info"
     try:
-        song = int(opt('-song')) if '-song' in argv else None
-        frames = int(opt('-frames', FRAMES))
-        to = int(opt('-to').replace('$', ''), 16) if opt('-to') else None
+        o, pos = G.arguments(argv, ('info',), ('song', 'frames', 'to'), 1, 2, usage) if argv else ({'h': True}, [])
+        if 'h' in o:
+            print(__doc__)
+            return 0 if argv else 1
+        if 'info' in o and (len(pos) > 1 or 'to' in o):
+            raise G.Refused("-info writes no file and moves nothing: no -to, no out.sid with it")
+        if 'info' not in o and (len(pos) < 2 or 'to' not in o):
+            raise G.Refused(f"needs {'a file to write' if len(pos) < 2 else '-to, the address'} ({usage})")
+        song = G.whole(o['song']) if 'song' in o else None
+        frames = G.whole(o.get('frames', FRAMES))
+        to = None
+        if 'to' in o:
+            digits = o['to'].strip().lower()
+            digits = digits[1:] if digits[:1] == '$' else digits[2:] if digits[:2] == '0x' else digits
+            if not digits or len(digits) > 4 or any(c not in '0123456789abcdef' for c in digits):
+                raise ValueError
+            to = int(digits, 16)
+    except G.Refused as ex:
+        print(f"sidreloc: {ex}", file=sys.stderr)
+        return 1
     except ValueError:
         print("sidreloc: -song and -frames need a number, -to an address in hex", file=sys.stderr)
         return 1
-    pos = [a for i, a in enumerate(argv) if not a.startswith('-')
-           and (i == 0 or argv[i - 1] not in ('-song', '-frames', '-to'))]
-    if not pos or ('-info' not in argv and (to is None or len(pos) < 2)):
-        print(__doc__)
-        return 1
     try:
+        if 'info' not in o:                     # asked before the work: not over the tune it reads
+            G.output(pos[1], [pos[0]])
         t = F.read(pos[0])
         print(f"{t['name']} / {t['author']}: ${t['load']:04X}-${t['end'] - 1:04X}"
               f" ({len(t['data'])} bytes), {t['songs']} songs")
@@ -406,7 +467,7 @@ def main(argv):
         marks, ws, _ = traced
         print(f"  {len(marks)} address bytes to move; workspace outside the tune:"
               f" {', '.join(f'${a:04X}-${b - 1:04X}' for a, b in F.ranges([a for a in ws if not t['load'] <= a < t['end']])) or 'none'}")
-        if '-info' in argv:
+        if 'info' in o:
             to = test_target(t, ws)
             if to is None:
                 print("  no room for a test move")
@@ -416,17 +477,27 @@ def main(argv):
                   f" {frames} frames each)")
             return 0
         n, k = relocate(t, to, song, frames, traced)
-        write_psid(pos[1], pos[0], n)
+        try:
+            write_psid(pos[1], pos[0], n)
+        except OSError as ex:                   # (a full disk's error names no file)
+            raise G.Refused(f"{pos[1]}: {ex.strerror or ex}")
         print(f"  moved to ${n['load']:04X}-${n['end'] - 1:04X}, init ${n['init']:04X}, play ${n['play']:04X};"
               f" plays the same ({'song ' + str(song) if song else 'every song'}, {frames} frames each)")
         print(f"  wrote {pos[1]}")
         return 0
-    except (Unmovable, F.Bad) as ex:
+    except (Unmovable, F.Bad, G.Refused) as ex:
         print(f"sidreloc: {ex}", file=sys.stderr)
         return 1
     except OSError as ex:
-        print(f"sidreloc: {ex.filename}: {ex.strerror}", file=sys.stderr)
+        print(f"sidreloc: {G.said(ex)}", file=sys.stderr)
         return 1
+
+
+def main(argv):
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import fileguard as G
+    with G.run():
+        return tool(argv)
 
 
 if __name__ == '__main__':

@@ -212,10 +212,26 @@ a late status split is still unseen:
 A pulse is the time between two falling edges of the cassette signal, in
 PAL cycles; a .tap stores cycles/8.
 
+**A file's length.** VICE (3.10, `fsimage-probe.c`) takes a file for a
+disk image by its length alone, before it looks for a tape's header: a
+.tap of 183,552 bytes is a D64 of 37 tracks to it. Every length it knows
+is a whole number of 256-byte sectors, or of 257 with the sectors' error
+bytes, so the tools keep clear of both kinds rather than hold a list of
+35: a .tap whose length divides by either gets a KERNAL short pulse
+($30) and is looked at again (two are enough). The PC tools add it at the
+end (`taplib.tap_write`), after the last block's trailer. SlopLoad 64
+(`taphead`) and the TAP reader know the length before the first byte but
+write as they go, so theirs come first, before a leader of the same
+pulse. The remainder by 257 needs no division: 256 is -1 there, so it is
+the low byte less the middle one plus the high one. SlopLoad 64 leaves
+the carries out of that sum, which takes in a few lengths more; one of
+them, 197,375, is a D64's less one, and that is why the pulse is followed
+by another look and not by the write.
+
 **KERNAL part** (standard ROM-loader encoding, both copies):
 - the header block: type 3, start `s1lo`, end $0304, the 16-character name,
-  then stage 1's main part in the spare bytes ($0351-$03EB);
-- a 58-byte data block, $02CA-$0303: stage 1's subroutines, then the BASIC
+  then stage 1's main part in the spare bytes ($0351-$03FB);
+- a 71-byte data block, $02BD-$0303: stage 1's subroutines, then the BASIC
   vectors with IMAIN ($0302) pointing at stage 1. After LOAD, BASIC's idle
   loop jumps straight into it.
 
@@ -242,7 +258,8 @@ PAL cycles; a .tap stores cycles/8.
   measured again on the real one.
 - **Sync:** one class-3 pulse (10h).
 - **Core block** (read by stage 1, set 4, 2 bits a pulse): N pages to
-  $0400, then the XOR check byte.
+  $0400, then the XOR check byte. A gap (12h or more) or a glitch (under
+  1h) among its pulses is a tape error at once, below.
 - **Every other block:** a 9-byte header in set 4, 2 bits a pulse, then
   the body in the block's own set and coding:
 
@@ -267,6 +284,27 @@ Timer B holds 11 − (quanta since the last edge); a table per pulse set
 maps it to the class. Class k is read for anything from (m + 2k − 1)h to
 (m + 2k + 1)h: ±h.
 
+**A gap in a block** (1.0-rc25). The tape stopped in a block and started
+again leaves noise in the rest of it, and one XOR byte takes noise for a
+good block one time in 256: up to 1.0-rc24 a stop slipped through about
+once in 500 (11 of 6,000 stops in the model), with no TAPE ERROR and a
+damaged program. A real stop always has one long gap, and the
+hardware keeps a note of it: timer B is one-shot, started from 11 at each
+edge, so only a pulse of 12h or more lets it run out, and that sets bit 1
+of $DD0D, which stays set until the register is read. No pulse on the
+tape is longer than 10h, or read as a class past 12h. So the core reads
+$DD0D at a block's sync, to clear it, at the end of the header, and at
+the check byte, where the bit set is a tape error whatever the byte says.
+It costs nothing in the pulses between, where the budget has a cycle to
+spare (section 6). The header has its look before anything in it is used
+(1.0-rc26): its own check byte is one XOR too, and up to 1.0-rc25 one that
+noise fitted could have the block stored anywhere until its end, over
+blocks already in and not on the tape again after a short rewind. Stage 1 and the level loader poll the tape and have the
+time: they look at each pulse's count itself (11: run out, or not begun)
+and turn back at once. What is left to the XOR byte alone is damage with
+no gap in it. A tune that read $DD0D as it plays would clear the bit too:
+such a read is taken out of it (section 8, SID tunes).
+
 **Speed tracking.** A pulse of nominal length sits on the boundary
 between two timer-B counts, so each data pulse votes "late" (on or past
 it) or "early". Interrupt jitter is symmetric and cancels; a tape
@@ -283,13 +321,17 @@ module loop follows the store pointer's page), the speed vote became a
 signed add with the overflow flag, completions jump through a vector,
 the data store ends in its own RTI, banking for stores under I/O is
 patched out for blocks that don't need it, and there is no CLD (modules
-may not use decimal mode).
+may not use decimal mode). The jumps for the three kinds of pulse are in
+one page (`tools/build.py` checks), so only the low byte of the jump is
+set: 15 bytes and 6 cycles less than before 1.0-rc25, which paid for the
+gap's check. A sync's interrupt is 153 cycles and the 13 of an NMI
+(section 7).
 
 **Border stripes.** The prologue's `stx $d020` puts the timer-B value
 (11 less the pulse's quanta) on the border at every edge: a band for
 each pulse, its colour by pulse length. `-stripes STYLE` uses
 `core_stripes`, built from the same source with `lda stab,x : sta
-$d020` and a 12-byte colour table the tool fills (1,023 bytes). The
+$d020` and a 12-byte colour table the tool fills (1,011 bytes). The
 lookup costs 4 cycles: its worst path is 168, so the tool raises the
 shortest pulse to 172 with the screen off and 212 with a module (checked by
 `tests/irqcycles.py`).
@@ -314,7 +356,9 @@ mode's colour (a style's first) for every mode but rainbow: its
 Where that colour is red, its tape error (`s1bad`, `lda #2` as built)
 becomes `lda #10`, pink: the border is one colour then, so red on red
 would show nothing (`slopload.py`, `c64model.py` and SlopLoad 64's
-`mkhead`, with `cs1er`, the same byte).
+`mkhead`, with `cs1er`, the same byte). `s1bad` also makes `s1str` a
+`bit`, so the error's colour stays until the core runs: with the
+rainbow, the next pulse's line used to draw over it.
 
 ## 7. Memory
 
@@ -324,10 +368,10 @@ would show nothing (`slopload.py`, `c64model.py` and SlopLoad 64's
 | $04-$0F | loader |
 | $10-$8F | module (the music player uses $70-$7F) |
 | $0200-$0258 | free for the module: the BASIC input buffer, which the program's start never reads (Crossy-Load keeps a buffer, two tables and four variables at $0200-$0254) |
-| $0259-$02C2 | KERNAL variables, kept for the program's start |
-| $02C3-$03FA | stage 1 (only until the core runs), but for its last 7 bytes, $02F9-$02FF: the exit's ioinit and RESTORE release (`s1ioi`), kept to the end |
+| $0259-$02BC | KERNAL variables, kept for the program's start: a tune may write $0281-$02A5 (one HVSC tune in fifty does, mostly the screen's page), so with one that does they load again after it, 37 bytes as a cold start leaves them; the same for one that writes any of $B0-$C7: $B2-$C0, 15 bytes as a `LOAD` from tape leaves them |
+| $02BD-$03FA | stage 1 (only until the core runs), but for its last 7 bytes, $02F9-$02FF: the exit's ioinit and RESTORE release (`s1ioi`), kept to the end |
 | $0334-$0370 | exit code (copied there at the end) |
-| $0400-$07EF | core (in the default screen's memory; the module shows its own) |
+| $0400-$07FA | core (in the default screen's memory; the module shows its own) |
 | module's claim | Flappy-Load $E000-$FBFF, Crossy-Load $CAEA-$CFFE and $E000-$FFF9, a tune in SlopLoad's player at $C000 (the demos: to $CA87) |
 | $FFFA-$FFFF | interrupt vectors in RAM |
 
@@ -342,7 +386,10 @@ RESTORE is locked out from stage 1 to the program's start: stage 1
 points the KERNAL's NMI vector ($0318) at an `rti` and enables cia2's
 timer A interrupt, which it never reads; the timer runs from the first
 edge (the quantum timer), so its first underflow pulls the NMI line low
-and leaves it there. The 6510's NMI is edge-triggered, and the RESTORE
+and leaves it there. The core reads $DD0D three times a block (the gap's check,
+section 5): the line goes up, timer A's next underflow, within a quantum,
+pulls it down again, and the one NMI that makes goes to an `rti` (13
+cycles, never at an edge: the next is 4 quanta away at the least). The 6510's NMI is edge-triggered, and the RESTORE
 key shares that line, so a press makes no edge: no NMI can delay the
 tape's interrupt. The exit stub calls `s1ioi` in place of the KERNAL's
 ioinit: ioinit (the masks off, the timers stopped), then a read of
@@ -923,8 +970,10 @@ switch shows, so a stage can go first without touching it:
 - **The hand-over** is the stage's: when `ld_seq` (good blocks) reaches
   its header's +78, it copies the module's frame, stop and progress step
   (+81 to +86) to the core's vectors, which sit side by side in the same
-  order, zeroes the progress, then calls the module's init (+79) and
-  jumps to its frame. No new block flag: `f_chain` stays the switch's,
+  order, zeroes the progress, then jumps to the module's init (+79),
+  whose `rts` goes back to the core. (It used to call it and go on to
+  the module's frame: but the program can load over the show module once
+  that has handed over, and with an init of a fifth of a second it had.) No new block flag: `f_chain` stays the switch's,
   so a chain after the stage works unchanged (the stage hands over to
   the switch's frame).
 - **The module plays the tune on**: +28 bit 4, as a chain's second.
@@ -954,8 +1003,46 @@ and the CIA timers, for 15,000 frames (5 minutes). Stores the loader can't allow
 the VIC, colour RAM, the CIAs, $DE00-$DFFF, $0400-$07FF, the CPU
 vectors) become `NOP #imm` (plus `NOP` for three-byte ones): no memory
 read, so a dummy read of a CIA's interrupt register can't take the
-tape's interrupt. The patched tune must then write exactly the same to
-the SID, frame by frame. A CIA-timed tune's timer latch (or the KERNAL's
+tape's interrupt. An `SEI` becomes a `NOP`: the tape's edges come by
+interrupts, and a tune that has them off as an edge comes loses it. So
+does an absolute read of `$DC0D` or a mirror of it (`NOP #imm` and
+`NOP`): it clears the register, and the edge that came just before with
+it. The same goes for `$DD0D`, where the core finds that the tape was
+stopped (section 5). The undocumented three-byte `NOP`s (`$0C`, `$1C` ...)
+read their operand's address, and count as reads. The patched tune is then run in full and looked at like the first
+run (with the `SEI` out, a tune that looks at the interrupt flag goes
+another way), and must write exactly the same to the SID, frame by frame.
+
+Refused, in either run: interrupts off all the same (by `PLP` or `RTI`);
+decimal mode at any time (the core's interrupt adds without a `CLD`,
+which would be two cycles an edge; none of 5,167 HVSC tunes uses it); a
+read of `$DC0D` or `$DD0D` that can't be patched (indexed, its page-crossing dummy
+read too, through a pointer, or in code the tune built); `TXS` to
+anywhere but the stack the call was given (an interrupt puts three bytes
+at the stack pointer, wherever it is: a tune that reads its data by `PLA`
+loses some; two of the 5,167 do). A call ends only by the `RTS` it is
+owed: a jump to `$FFFE`, where the simulator's return goes, is code
+outside the tune. Last, a tune that read the I/O as it played plays on
+with the I/O hidden, as in the fade-out (`fadekit.asm`'s `fsid`). What it
+reads there is the memory under it, the program's own data: every byte in
+turn, a call each, the same all over, then again with the address's low
+byte added (1,024 calls at most). One that waits for the raster or a timer
+never comes back there, and the program would never start: 0 and $FF alone
+(to 1.0-rc25) passed one that waits while the raster is on line $55, and
+it hung on a program with $55 there. What else it does there counts as in
+the runs before: refused for the same, and the memory it writes is
+claimed as its own. A store to the loader's last bytes that only came with
+the I/O hidden went unseen to 1.0-rc25.
+
+A tune is tried as it is called: X and Y 0, A the song (0 for play), Z
+and N from A, C clear, interrupts on. The kit and the show module call it
+so. About one HVSC tune in 150 goes by what it finds there (mostly X at
+init), and to 1.0-rc22 those found what the module had left.
+
+Zero page and workspace are taken from
+the patched run. A last look: 3,000 calls again with the memory round
+the tune at random. If the SID's bytes differ, the tune reads memory it
+never sets, and the tool says so. A CIA-timed tune's timer latch (or the KERNAL's
 $4025) gives its rate; the period between calls is kept in 1/64 raster
 lines for PAL and NTSC, so the show module calls it at the right line
 and a PAL tune keeps its tempo on NTSC (five calls in six frames).
@@ -1193,6 +1280,10 @@ tool took a module's `.prg` already; on a C64 nothing made a `.lm`.
   needs the downloaded disk).
 
 ### The B side: NOTES, and what a module's writer needs
+
+(As it was from 0.19.0 to 0.20.0. Since 0.21.0 the disks are sorted by
+kind and have other names, `build/slopload64-tools.d64`, `-docs.d64` and
+`-assets.d64`: section 18.)
 
 The user, 2026-11-20, on PRG-LM being on the 1581 disk only: "I would
 just make a second d64 with the development tools, including the demo.
@@ -1498,6 +1589,35 @@ after their last file.
   flagged last, and the next program starts where that ends (a side has
   no trailer between programs), which gives each its start and its
   loading time to the pulse.
+- **`-info` reads a damaged tape; the inlay and a side don't.** A dump
+  of a real cassette has dropouts and seldom starts at the tape's first
+  pulse, so its KERNAL blocks can't be counted off in fours: a block
+  with a dropout decodes as two pieces, a late capture has lost one.
+  `taplib.rom_files` groups them by what a KERNAL file is: blocks in
+  the order header, its repeat, data, its repeat, each told by its sync
+  countdown ($89 down or $09 down) and its length, whole only if its
+  check and every byte's parity hold, with leader and nothing else
+  between them. What isn't leader between two pieces is noise or a
+  turbo part, and the count tells which: up to 2,000 pulses is noise,
+  in a block or in the leader (leader being eight short pulses or more
+  in a row, so a few bad ones in it don't count the rest); a turbo part
+  has some 4,000 at the least, a one-byte program's, and
+  `tests/mastercheck.py` holds it to one and a half times the noise
+  allowed. A longer burst still joins the file where a piece of the
+  block it hit is left: what it took and what is left can't come to
+  more than the block, whose length is known (a header's 192 bytes, the
+  loader's from its header), so a turbo part doesn't fit. 1.0-rc2
+  allowed 256 pulses and split a file at any longer burst; 1.0-rc3
+  allowed a header's length, 4,040, wherever a block was broken, more
+  than the turbo part after a program of 450 bytes or less, and took
+  the next program's damaged header for the small one's. A data block
+  that isn't as long as its header says is left out, its check right or
+  not: a header copy that lost two equal bytes passes its own. So a
+  dropout or a burst costs a copy, not the program, and the listing
+  says which. Counting in fours stays where a tape must be
+  whole to be used (`tape_programs`: the inlay). A .tap's size field is
+  not trusted either way: captures leave it wrong, and VICE takes the
+  file's length too.
 - **A picture of the page, and a PDF round it.** The pages are drawn as
   pictures with Pillow, which was here already, at 600 dots an inch, and
   the PDF is written by hand: each picture stored whole (deflated, not
@@ -1615,8 +1735,9 @@ its `LDA #colour : STA $D020` (5 bytes) made `INC` that byte : `CMP
 #$00`, instead of the page crossing's `INC $D020`.
 
 **Room.** The music pool's 17 pages must end by $9FFF, and the tool's
-code and buffers come before it. Since the `.sid` trial moved to SID-SLM
-(2026-10-30), the pool ends at $8AFF: 5,376 bytes free. What runs once at the start (`startup`:
+code and buffers come before it. The pool ends at $9DFF, two pages
+short of that, with 28 bytes to spare before it moves up a page
+(`tools/c64build.py` says both). What runs once at the start (`startup`:
 the core to coreb, the patch to $033C, the NMI's rti, `detect`, and
 `dibsum`, each byte's bit pairs summed, built in the page at $C600 that
 the REU's sizing borrows first) sits after the payload, in what becomes
@@ -1670,7 +1791,8 @@ file into memory, a drive's files listed by their ending):
 `setup.asm`'s `prepare` turns the menu's choices into what goes on the
 tape, as `c64model.setup()` does, rule for rule and in the same order:
 the tune's checks (out of the loader's memory and I/O, its workspace
-out of the loader's), beside a module its zero page, rate and longest
+out of the loader's; its play routine in its bytes, its workspace or the
+zero page it lists), beside a module its zero page, rate and longest
 call, and its place (where it is, or for a `.slm` that can move the
 highest page that works); for the tune alone, the show module's place
 (the PC tool's `place_show` with no picture: the least of the program
@@ -1707,8 +1829,8 @@ one: 3,000 calls of the SlopLoad tune take 117 seconds on a C64.
 clock compared) on the project's tunes, 30 from the HVSC and synthetic
 ones for each refusal: the same results, but for two things it does
 differently. It refuses the undocumented opcodes other than lax, sax and
-the NOPs (the PC runs slo, dcp and the rest too; about one tune in 400
-uses any), and a store that hits both I/O and memory, or one whose
+most of the NOPs (the PC runs slo, dcp and the rest too; about one tune
+in 400 uses any), and a store that hits both I/O and memory, or one whose
 opcode the tune rewrites, is caught by the patched second run instead
 (refused for playing differently, not for its own reason).
 `tools/sidfile.py`'s simulator counts real cycles too (`play_clk`,
@@ -1917,7 +2039,7 @@ plain resume.
 ## 15. DECK-CHECK: a deck measured on the C64
 
 `c64/deckcheck.asm` (with `dcread.asm`, `dcshow.asm`, `dcblock.asm`; its
-tables from `tools/deckgen.py`), on the C side. The PC measures a deck
+tables from `tools/deckgen.py`), on the tools disk. The PC measures a deck
 from a dump of a calibration tape (`tools/realtape.py`); a C64 has only
 its own interrupt on the cassette's read line to time pulses with, and a
 megahertz to do the sums in. `tools/deckmodel.py` is the whole of it in
@@ -1981,7 +2103,10 @@ out in 205 cycles: its class and pair from a table a byte a pulse (four
 classes packed in a byte cost 38 cycles a pulse to unpack, and the
 quickest set has 364), how far it is from its place, the worst of each
 kind, the square of its difference from the last pulse of the same pair.
-The queue's most in the tests is 18.
+The queue's most in the tests is 18. The first pulse after the sync goes
+the same way, the sync taken as class 3 before it. (It was timed but not
+judged up to 1.0-rc20, on the PC too: a deck that misread that one in
+every set was told its top speed was safe.)
 
 **What is measured, and how it differs from the PC's.** The margin is
 realtape's, in whole cycles (a pulse's place rounded to a cycle). Wow is
@@ -2029,7 +2154,8 @@ the pulses kept are within 4 cycles of the tape's.
 
 **Not in it:** saving a cassette as a .tap: that is the TAP reader (section 16), which needs an REU.
 **Room:** the A side has 14 blocks free and DECK-CHECK is 42; it was on
-the B side until the notes there needed the room, and is on the C side.
+the B side until the notes there needed the room, then on the C side,
+and since 0.21.0 on the tools disk.
 
 ## 16. An alignment section, a level loader, and the time on a C64
 
@@ -2180,7 +2306,8 @@ Three facts shaped it.
   to switch it off, and that is new code: `src/scron.asm`, assembled
   for each tape and loaded with the module into the two places that are
   free from the core's start to the program's ($0334-$0377, where stage
-  1 ran, and $02A7 up to stage 1's low part), reached through the three
+  1 ran, and $02A7-$02C0, where its low part starts: it has finished by
+  then), reached through the three
   vectors the tool already sets (the core's init, frame and stop, or
   the hand-over's with the music first).
 

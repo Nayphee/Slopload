@@ -55,89 +55,142 @@ def calibration_tap(path, sets, seq=None):
 
 
 def find_sections(pulses):
-    """Calibration sections: a class-3 sync pulse after 1000 near-equal
-    pilot pulses (within 15%: a deck's flutter and a .tap's 8-cycle steps
-    spread them). Returns (start of data, pilot pulse length: the mean of
-    the middle 80%, finer than the steps)."""
+    """Where calibration sections may be: a class-3 sync pulse after 1000
+    near-equal pilot pulses (within 15%: a deck's flutter and a .tap's
+    8-cycle steps spread them). Returns (start of data, pilot pulse length:
+    the mean of the middle 80%, finer than the steps). Every such place:
+    two pulses run together by a dropout in a pilot look like a sync, with
+    the real one still to come; checked() says which are sections."""
     out = []
     n = len(pulses)
-    j = 1000
-    while j < n:
-        if 2.1 < pulses[j] / pulses[j - 1] < 2.9:
+    for j in range(1000, n):
+        # (a pulse of no length: a damaged capture's, and no pilot's neighbour)
+        if pulses[j - 1] > 0 and 2.1 < pulses[j] / pulses[j - 1] < 2.9:
             run = sorted(pulses[j - 1000:j])
             mid = run[500]
             if run[10] > 0.85 * mid and run[989] < 1.15 * mid:
-                p0 = sum(run[100:900]) / 800
-                out.append((j + 1, p0))
-                j += 2000
-                continue
-        j += 1
+                out.append((j + 1, sum(run[100:900]) / 800))
     return out
 
 
-def identify(pulses, start, p0):
-    """the pulse set m a section is in: the one its marker fits"""
-    h = p0 / 4
-    got = pulses[start:start + len(CAL_MARKER)]
-    fit = {m: sum(abs(g / h - (m + 2 * k)) for g, k in zip(got, CAL_MARKER)) / len(got) for m in (2, 3, 4)}
-    m = min(fit, key=fit.get)
-    return m, fit[m]
+def bounds(k, m):
+    """the lengths, in units of h, read as class k in pulse set m: from the
+    first up to the second (k = 0 also down to 1, k = 3 up to 12)"""
+    return m + 2 * k - 1 if k else 1, m + 2 * k + 1 if k < 3 else 12
+
+
+def fits(g, nominal):
+    """is a pulse near enough what was written to measure a deck by: no
+    less than half of it and no more than twice? Others (a dropout's, a
+    pause's, two run together) are misread pulses, counted as such, and
+    say nothing of the deck's speed: one of 200,000 cycles moved a whole
+    section's by 3%, and the section matched no set (1.0-rc20)"""
+    return nominal <= 2 * g and g <= 2 * nominal
+
+
+def checked(pulses, places, want):
+    """find_sections' places, each tried as a section in every pulse set:
+    ([(start, pilot pulse, m, h over all of its pulses that fit, pulses misread)],
+    how many places are none). Where fewer than half its pulses are the
+    known ones it is no section: a pilot and a sync, and nothing like the
+    symbols after them, three in four misread as by chance (a program's
+    block, a recording turned over, a section with a hole in it). An
+    ordinary game's tape gave two "sections" of nonsense, and a deck
+    profile. One the tape ends in is left out."""
+    good, none, last = [], 0, None
+    for start, p0 in places:
+        got = pulses[start:start + len(want)]
+        if len(got) < len(want):
+            continue
+        errors, m = min((sum(not lo <= g < hi for g, (lo, hi) in zip(got, lims)), m) for m, lims in
+                        ((m, [[b * p0 / 4 for b in bounds(k, m)] for k in want]) for m in (2, 3, 4)))
+        if errors * 2 <= len(want):
+            near = [(g, m + 2 * k) for g, k in zip(got, want) if fits(g, (m + 2 * k) * p0 / 4)]
+            good.append((start, p0, m, sum(g for g, _ in near) / sum(u for _, u in near), errors))
+            last = start
+        elif last is None or start > last + 1000:       # (a few pulses into one just found: not a place of its own)
+            none += 1
+    return good, none
 
 
 def match(sections, sets):
-    """[(start, p0, (h, m))]: each section found, with the set it is.
-    Sections come in the order of sets, some may be missing; the deck's
-    speed is the same for all, so try speeds and keep the one that
-    matches most (each section's m from its marker, h within 3%)."""
-    info = sections
+    """checked()'s sections, each with the set it is: [(start, p0, (h,
+    m))], a set once, in the order of sets. Sections come in that order,
+    some may be missing; the deck's speed is the same for all, so try
+    speeds and keep the one that matches most (each section's m, its h
+    within 3%). A set can be on the tape more than once, a damaged copy
+    before a good one (a capture begun again): the copy with the fewest
+    misread pulses is the one measured. The first copy took the set, and
+    the good one matched nothing, up to 1.0-rc19."""
+    copies = []                                 # (sets with the same m are 3.2% apart at least)
+    for s in sections:
+        if copies and copies[-1][0][2] == s[2] and abs(s[3] / copies[-1][0][3] - 1) < 0.016:
+            copies[-1].append(s)
+        else:
+            copies.append([s])
+    info = [min(c, key=lambda s: s[4]) for c in copies]
     best = None
     for i in range(201):
         sp = 0.80 + i * 0.002
-        j, got, err = 0, [], 0.0
-        for st, p0, m in info:
+        j, got, err = 0, {}, 0.0
+        for s in info:
             k = j
-            while k < len(sets) and not (sets[k][1] == m and abs(p0 / 4 / (sets[k][0] * sp) - 1) < 0.03):
+            while k < len(sets) and not (sets[k][1] == s[2] and abs(s[3] / (sets[k][0] * sp) - 1) < 0.03):
                 k += 1
             if k == len(sets):
                 continue
-            got.append((st, p0, sets[k]))
-            err += abs(p0 / 4 / (sets[k][0] * sp) - 1)
+            got[k] = s
+            err += abs(s[3] / (sets[k][0] * sp) - 1)
             j = k + 1
         key = (len(got), -err)
         if best is None or key > best[0]:
-            best = (key, got)
-    return best[1] if best else []
+            best = (key, got, sp)
+    if best is None:
+        return []
+    _, got, sp = best
+    for s in info:                              # (out of their order: the tape played again from further back)
+        if s not in got.values():
+            off, k = min((abs(s[3] / (h * sp) - 1), k) for k, (h, m) in enumerate(sets) if m == s[2]) if any(
+                m == s[2] for _, m in sets) else (1, None)
+            if off < 0.016 and (k not in got or s[4] < got[k][4]):
+                got[k] = s
+    return [(s[0], s[1], sets[k]) for k, s in sorted(got.items())]
 
 
 def analyse(pulses, sets, seq=None):
     """Measure every calibration section found in a dump. sets and seq as
     for calibration_tap. Returns a dict for the report and -precomp."""
-    seq = cal_symbols() if seq is None else seq
-    found = find_sections(pulses)
-    sections = match([(st, p0, identify(pulses, st, p0)[0]) for st, p0 in found], sets)
-    res = {'sections': [], 'found': len(found)}
+    want = CAL_MARKER + (cal_symbols() if seq is None else seq)
+    good, none = checked(pulses, find_sections(pulses), want)
+    sections = match(good, sets)
+    res = {'sections': [], 'found': len(good) + none, 'nonsense': none}
     for start, p0, (h_nom, m) in sections:
-        want = CAL_MARKER + seq
         got = pulses[start:start + len(want)]
-        if len(got) < len(want):
-            break
         h = p0 / 4.0                                     # as the loader measures it
         # slow speed: each pulse against its nominal length, over 128 pulses
+        # (of those that fit: one long pulse was wow for the 128 round it,
+        # and in the shifts -precomp writes by)
         nominal = [(m + 2 * k) for k in want]
-        ratio = [g / (n * h) for g, n in zip(got, nominal)]
+        fit = [fits(g, n * h) for g, n in zip(got, nominal)]
         win = 128
-        pre = [0.0]                                      # moving average
-        for r in ratio:
-            pre.append(pre[-1] + r)
+        pre, num = [0.0], [0]                            # moving average
+        for g, n, ok in zip(got, nominal, fit):
+            pre.append(pre[-1] + (g / (n * h) if ok else 0.0))
+            num.append(num[-1] + ok)
         slow = []
-        for i in range(len(ratio)):
-            lo, hi = max(0, i - win // 2), min(len(ratio), i + win // 2)
-            slow.append((pre[hi] - pre[lo]) / (hi - lo))
+        for i in range(len(want)):
+            lo, hi = max(0, i - win // 2), min(len(want), i + win // 2)
+            if num[hi] > num[lo]:
+                slow.append((pre[hi] - pre[lo]) / (num[hi] - num[lo]))
+            else:                                        # (none that fits: as the one before)
+                slow.append(slow[-1] if slow else 1.0)
         wow = (max(slow) - min(slow)) / 2                # +- share
         # what is left after the slow drift: by (previous class, class)
         dev = [[[] for _ in range(4)] for _ in range(4)]   # in units of h
         flat = []
         for i in range(1, len(want)):
+            if not fit[i]:
+                continue
             d = got[i] / (slow[i] * h) - nominal[i]
             dev[want[i - 1]][want[i]].append(d)
             flat.append((want[i - 1], want[i], d))
@@ -146,21 +199,19 @@ def analyse(pulses, sets, seq=None):
         flutter = math.sqrt(sum(x * x for x in resid) / len(resid))
         # margin: the decoder reads class k for 2k+3 <= L/h < 2k+5 (k=0
         # also down to 1, k=3 up to 12); worst use of it, raw and with
-        # the neighbour shift taken out (precompensated)
+        # the neighbour shift taken out (precompensated): every pulse, the
+        # first too, which has the sync before it (left out, a tape with
+        # that one misread in every set was good for any speed: 1.0-rc20)
         def worst(precomp):
             least = 9.0
-            for i in range(1, len(want)):
-                k = want[i]
+            for i, k in enumerate(want):
                 L = got[i] / h
                 if precomp:
-                    L -= shift[want[i - 1]][k]
-                lo = m + 2 * k - 1 if k else 1
-                hi = m + 2 * k + 1 if k < 3 else 12
+                    L -= shift[want[i - 1] if i else 3][k]
+                lo, hi = bounds(k, m)
                 least = min(least, L - lo, hi - L)
             return least
-        errors = sum(1 for i in range(len(want))
-                     if not ((m + 2 * want[i] - 1 if want[i] else 1) <= got[i] / h
-                             < (m + 2 * want[i] + 1 if want[i] < 3 else 12)))
+        errors = sum(not lo <= g / h < hi for g, (lo, hi) in zip(got, (bounds(k, m) for k in want)))
         res['sections'].append(dict(
             m=m, h_nominal=h_nom, h_measured=round(h, 2),
             deck_speed=round(h_nom / h, 4), wow=round(wow, 4), flutter_h=round(flutter, 4),

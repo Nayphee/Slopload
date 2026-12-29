@@ -5,34 +5,71 @@ Pulse lengths are in PAL cycles. A .tap (version 1) stores each as
 cycles / 8 in one byte, or 0 + 24-bit cycles for long ones.
 """
 import struct
+import sys
 
 PAL_HZ = 985248
 
 # ---------------------------------------------------------------- TAP files
 
+def tap_cycles(c, hires=False):
+    """Duration of a pulse after TAP encoding, in cycles."""
+    if hires:
+        return round(c)
+    v = round(c / 8)
+    return 8 * v if 1 <= v <= 255 else int(c)
+
+
+def disk_sized(n):
+    """Could a file of n bytes be a disk image, by its length? A sector is
+    256 bytes, and an image may have a byte of error info for each: every
+    kind VICE knows is a multiple of 256 or of 257 bytes long. VICE goes by
+    that alone (src/diskimage/fsimage-probe.c), whatever the file is called
+    or starts with: a .tap of 183,552 bytes was a D64 of 37 tracks to it,
+    and it typed LOAD"*",8,1"""
+    return n % 256 == 0 or n % 257 == 0
+
+
 def tap_write(path, pulses, hires=False):
     """hires: every pulse as its exact cycle count (0 + 24 bits), for
-    precompensation finer than the usual 8 cycles"""
+    precompensation finer than the usual 8 cycles. A file that would be a
+    disk image's size gets a KERNAL short pulse more at its end, or two.
+    Returns the pulses written"""
     out = bytearray()
     for c in pulses:
-        v = int(round(c / 8))
-        if hires:
-            c = int(round(c))
+        c = tap_cycles(c, hires)
+        if not 0 <= c <= 0xffffff:
+            raise ValueError(f"pulse of {c} cycles outside the 24-bit TAP range (0 to 16777215)")
+        if not hires and 8 <= c <= 2040:
+            out.append(c // 8)
+        else:
             out += bytes([0, c & 255, (c >> 8) & 255, (c >> 16) & 255])
-        elif 1 <= v <= 255:
-            out.append(v)
-        else:                       # long pulse or pause
-            c = int(c)
-            out += bytes([0, c & 255, (c >> 8) & 255, (c >> 16) & 255])
+    more = 0
+    while disk_sized(20 + len(out)):
+        out += struct.pack('<I', ROM_S << 8) if hires else bytes([ROM_S // 8])
+        more += 1
     hdr = b'C64-TAPE-RAW' + bytes([1, 0, 0, 0]) + struct.pack('<I', len(out))
     with open(path, 'wb') as f:
         f.write(hdr + out)
+    return len(pulses) + more
 
 
-def tap_read(path, phase=0):
+_told = set()
+
+
+def tap_warn(text):
+    """a warning about a tape file: one line on stderr, each said once"""
+    if text not in _told:
+        _told.add(text)
+        print(f"warning: {text}", file=sys.stderr)
+
+
+def tap_read(path, phase=0, warn=tap_warn, halves=False):
     """the pulses (cycles) of a TAP file. Version 2 holds half-waves (as
     some captures write): two make a pulse, paired from the half-wave at
-    phase (0 or 1)."""
+    phase (0 or 1); halves: as they are, not paired. A header whose size is not the file's (a capture that
+    was interrupted leaves 0, or the whole file's length) is told through
+    warn and the file's own length is used, as VICE uses it: the pulses
+    are all there. What can't be read is refused (ValueError)."""
     with open(path, 'rb') as f:
         d = f.read()
     if d[:12] != b'C64-TAPE-RAW':
@@ -44,11 +81,60 @@ def tap_read(path, phase=0):
         raise ValueError(f"{path}: unsupported TAP version {ver}")
     size = struct.unpack_from('<I', d, 16)[0]
     if size != len(d) - 20:
-        raise ValueError(f"{path}: TAP header declares {size} data bytes, found {len(d) - 20}")
-    if ver == 2:
-        h = tap_values(d)[phase:]
+        warn(f"{path}: the TAP header says {size} data bytes, the file has {len(d) - 20}:"
+             " reading what the file has")
+    try:
+        v = tap_values(d)
+    except ValueError as ex:
+        raise ValueError(f"{path}: {ex}") from ex
+    if ver == 2 and not halves:
+        h = v[phase:]
         return [a + b for a, b in zip(h[0::2], h[1::2])]
-    return tap_values(d)
+    return v
+
+
+def tap_either(path, score=None, warn=tap_warn):
+    """tap_read's pulses, with a version 2's half-waves paired the way
+    that shows more of a tape (score(pulses): the bytes in the KERNAL
+    blocks found, unless another is given): a capture begun on the other
+    half of a wave has every pulse made of two different ones, and read
+    as an empty tape. Where neither shows more, the way its half-waves
+    pair (turned): a calibration tape turned over was read as it came, and
+    its sound had none of its sections (audio.py, 1.0-rc19 and before)"""
+    p = tap_read(path, warn=warn)
+    with open(path, 'rb') as f:
+        if f.read(13)[12:13] != b'\x02':
+            return p
+    other = tap_read(path, phase=1, warn=warn)
+    if score is None:
+        def score(p):
+            return sum(len(b) for _, _, b in rom_decode(p))
+    other_shows, shows = score(other), score(p)
+    if other_shows == shows:                    # (no KERNAL block either way: a calibration tape's
+        return other if turned(tap_read(path, halves=True, warn=lambda _: None)) else p     # pulses, say)
+    return other if other_shows > shows else p
+
+
+def turned(halves):
+    """Half-waves (cycles) in the order they came: do they make pulses
+    from the second on rather than from the first? The two halves of a
+    pulse are written alike and go through a deck alike, so with the right
+    ones together a long half has a long one beside it; with each pulse's
+    second half put to the next one's first they have nothing to do with
+    each other. Told by how the two go together (their correlation), which
+    a deck that makes every low half longer than the high one doesn't
+    change. False too where there is nothing to tell by"""
+    top = 2048                                  # (a pause, not a pulse's half)
+
+    def together(a, b):
+        n = min(len(a), len(b))
+        if n < 16:
+            return 0.0
+        a, b = [min(v, top) for v in a[:n]], [min(v, top) for v in b[:n]]
+        ma, mb = sum(a) / n, sum(b) / n
+        va, vb = sum((x - ma) ** 2 for x in a), sum((y - mb) ** 2 for y in b)
+        return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (va * vb) ** .5 if va > 0 and vb > 0 else 0.0
+    return together(halves[1::2], halves[2::2]) > together(halves[0::2], halves[1::2]) + .1
 
 
 def tap_values(d):
@@ -144,7 +230,7 @@ def rom_decode(pulses):
                     bits.append(1)
                 else:
                     break
-            if len(bits) < 9:
+            if len(bits) < 9 or sum(bits) % 2 != 1:
                 break
             bs.append(sum(bits[b] << b for b in range(8)))
             k += 20
@@ -152,6 +238,170 @@ def rom_decode(pulses):
             blocks.append((j, k, bs))
         i = max(k, j + 2)
     return blocks
+
+ROM_SYNCS = (list(range(0x89, 0x80, -1)), list(range(0x09, 0, -1)))
+ROM_HEADER = 9 + 192 + 1            # a header block as rom_decode gives it: sync, 192 bytes, check
+ROM_RUN = 8                         # short pulses in a row that make leader (a block's bits have two at most)
+ROM_NOISE = 2000                    # pulses that aren't leader, at most, between one file's blocks: noise, not a
+#                                     turbo part (tests/mastercheck.py holds the shortest turbo part well above it)
+
+
+def rom_stray(pulses, a, b):
+    """the pulses from a to b that aren't leader (leader: ROM_RUN short
+    pulses or more in a row; a block's own bits never have three)"""
+    out = []
+    run = []
+    for x in pulses[a:b]:
+        if 0x24 <= x // 8 <= 0x36:
+            run.append(x)
+        else:
+            if len(run) < ROM_RUN:
+                out += run
+            run = []
+            out.append(x)
+    return out if len(run) >= ROM_RUN else out + run
+
+
+def rom_copy(bs):
+    """a block from rom_decode: 0 a first copy, 1 a repeat, if its sync
+    countdown and its check are right; None a damaged one (a piece of a
+    block with a dropout in it, mostly)"""
+    for c, sync in enumerate(ROM_SYNCS):
+        if bs[:9] == sync and len(bs) > 10 and not xor_all(bs[9:]):
+            return c
+    return None
+
+
+def rom_files(pulses, blocks):
+    """rom_decode's blocks as the KERNAL files they are the parts of, on a
+    tape that may be damaged or cut at either end. A file is a header
+    block and a data block, each written twice (a first copy and a
+    repeat), with leader and nothing else between them; a block with a
+    dropout in it comes from rom_decode as pieces. For each file a dict:
+      first, end   the pulses its blocks span
+      header, data the bytes of a good copy (sync and check left off);
+                   None where neither copy is good
+      wrong        what is damaged or missing, in words (empty: all four
+                   blocks are whole)
+      conflict     true if two checksum-valid header copies disagree
+      unlike       the lengths of whole blocks left out, their checks
+                   right, for not being as long as the header says the
+                   data block is"""
+    def short(x):
+        return 0x24 <= x // 8 <= 0x36
+
+    def marker(k):
+        return k + 1 < len(pulses) and 0x4b <= pulses[k] // 8 <= 0x64 and short(pulses[k + 1])
+
+    def declared(h):
+        """Length of the program in bytes, without sync or checksum."""
+        n = (h[3] | h[4] << 8) - (h[1] | h[2] << 8)
+        return n if h[0] in (1, 3) and n > 0 else None
+
+    def sizes(f):
+        # Either header can survive its XOR check with compensating errors.
+        copies = f['copies']
+        return {declared(copies[a]) for a in (0, 1) if a in copies} - {None}
+
+    def longest(f):
+        """the longest block a piece of file f can be part of from here on,
+        in bytes as rom_decode gives them; None if that isn't known. A
+        header is ROM_HEADER; a data block is as long as a good copy of it,
+        or as the header says"""
+        data = next((len(f['copies'][a]) + 10 for a in (2, 3) if a in f['copies']), None)
+        if data is None:
+            data = max((n + 10 for n in sizes(f)), default=None)
+        if data is None:
+            return None
+        return data if f['slots'] and f['slots'][-1] >= 1 else max(ROM_HEADER, data)   # (past both headers: data only)
+
+    files = []
+    cur = None
+    end = 0
+    for j, k, bs in blocks:
+        c = rom_copy(bs)
+        if not marker(k):
+            c = None                        # a whole block ends with its marker (long, short): a piece doesn't
+        # a header: 192 bytes of type 1 or 3 (a program), 4 (a data file's) or 5 (the end of a tape)
+        slot = None if c is None else (0 if len(bs) == ROM_HEADER and bs[9] in (1, 3, 4, 5) else 2) + c
+        synced = bs[:9] in ROM_SYNCS
+        if cur is None:
+            new = True
+        else:
+            # What lies between this file's last piece and this one, leader
+            # left out. Up to ROM_NOISE pulses is noise, in a block or in
+            # the leader between two: the same file. More is a turbo part
+            # (SlopLoad's shortest has some 4,000), and the next file's
+            # block follows it,
+            # rom_decode stops before the long/short end marker. Neither
+            # pulse belongs to the noise budget. A fragment may lack it.
+            stray = rom_stray(pulses, end + 2 if marker(end) else end, j)
+            new = len(stray) > ROM_NOISE
+            if new and not (marker(end) and synced):
+                # unless it is a longer burst that took part of a block,
+                # with a piece of that block left on a side of it. What
+                # noise took of a block and what is left of it can't come
+                # to more than the block: so the piece joins the file if
+                # what lies between (in bytes: by the count of its pulses,
+                # or by their time where noise came as many short ones)
+                # fits in what those blocks still lack, and ROM_NOISE more
+                # for the leader it may have run on into. A turbo part
+                # doesn't fit: it is there on top of whatever the blocks
+                # lost. (1.0-rc3 let any piece have a header's length of
+                # noise, 4,040 pulses: more than the turbo part after a
+                # program of some 450 bytes or less, so the next program's
+                # damaged header was taken for this file's.)
+                lost = min(len(stray) / 20, sum(stray) * len(bs) / sum(pulses[j:k]))
+                top = longest(cur)
+                if top is None:
+                    fits = ROM_HEADER
+                else:
+                    fits = (0 if marker(end) else max(0, top - cur['last'])) + (0 if synced else max(0, top - len(bs)))
+                new = lost > fits + ROM_NOISE / 20
+        if not new and cur['slots']:        # header, its repeat, data, its repeat: in that order only
+            new = (3 if slot is None else slot) <= cur['slots'][-1]
+        if new:
+            cur = dict(first=j, slots=[], copies={}, unlike=[])
+            files.append(cur)
+        allowed = sizes(cur)
+        if slot is not None and slot >= 2 and allowed and len(bs) - 10 not in allowed:
+            # Not the data block this file's header tells of: a header copy
+            # that lost whole bytes whose xor is 0 (two the same: its check
+            # still holds), mostly. Not a good copy of anything.
+            cur['unlike'].append(len(bs) - 10)
+            slot = None
+        if slot is not None:
+            cur['slots'].append(slot)
+            cur['copies'][slot] = bs[9:-1]
+        cur['end'] = end = k
+        cur['last'] = len(bs)
+    for f in files:
+        told = sizes(f)
+        got = f.pop('copies')
+        del f['slots'], f['last']
+        f['wrong'] = []
+        for name, a in (('header', 0), ('data', 2)):
+            f[name] = got.get(a, got.get(a + 1))
+            if a not in got and a + 1 not in got:
+                f['wrong'].append(f"both copies of its {name} block are damaged or missing")
+            elif a not in got or a + 1 not in got:
+                f['wrong'].append(f"the {'first' if a not in got else 'second'} copy of its {name} block"
+                                  " is damaged or missing")
+        f['conflict'] = 0 in got and 1 in got and got[0] != got[1]
+        if f['conflict']:
+            actual = {len(got[a]) for a in (2, 3) if a in got}
+            matches = [a for a in (0, 1) if declared(got[a]) in actual]
+            if len(matches) == 1:
+                pick = matches[0]
+                f['header'] = got[pick]
+                reason = f"the {'second' if pick else 'first'} matches the data block length"
+            else:
+                reason = "length cannot distinguish them, showing the first"
+            f['wrong'].append(f"its header copies disagree: {reason}")
+        if f['data'] is None and f['unlike']:
+            f['wrong'].append(f"a block of {' and of '.join(str(n) for n in sorted(set(f['unlike'])))} bytes is there:"
+                              f" its header says {' or '.join(map(str, sorted(told)))}")
+    return files
 
 # ---------------------------------------------------------------- turbo format
 #
@@ -223,15 +473,6 @@ def best_prefix_key(data):
     return key
 
 
-def turbo_bytes(data, h, key=0):
-    out = []
-    for b in data:
-        b ^= key
-        for sh in (6, 4, 2, 0):
-            out.append(pulse((b >> sh) & 3, h))
-    return out
-
-
 def turbo_classes(data, key=0):
     """The pulse classes (0-3) for some bytes, msb pair first."""
     out = []
@@ -239,10 +480,6 @@ def turbo_classes(data, key=0):
         b ^= key
         out += [(b >> 6) & 3, (b >> 4) & 3, (b >> 2) & 3, b & 3]
     return out
-
-
-def turbo_lead(h, pilot):
-    return [pulse(0, h)] * pilot + [pulse(3, h)]
 
 
 def best_key(data):
@@ -293,8 +530,10 @@ class Decoder:
         self.count = 0
         self.cal = False
         self.elapsed = 0
+        self.gap = False
 
     core = False        # stage 1's pilot measure (the first block) or the core's
+    gap = False         # a gap since the sync: no block the loader takes is good with one
 
     def tb(self, t):
         n = int(t // self.period)
@@ -342,7 +581,12 @@ class Decoder:
         return None
 
     def cls(self, t, m):
-        return self.CBASE[self.tb(t) + m - 2]
+        # timer b run out (12 quanta or more: the tape stopped, or edges
+        # lost); stage 1 takes a pulse of none (a glitch) for one as well
+        n = int(t // self.period)
+        if n > TB_START or n < 1 and not self.core:
+            self.gap = True
+        return self.CBASE[min(13, self.tb(t) + m - 2)]      # (m 5: a damaged header's)
 
     def read_bytes(self, pulses, i, n, m=4, prefix=False):
         out = []
@@ -372,17 +616,21 @@ class Decoder:
 
 def decode_turbo(pulses, start, s1_pages):
     """Decode the turbo part of a SlopLoad tape: the stage-1 block (core),
-    then headered blocks. Returns a list of dicts."""
+    then headered blocks. Returns a list of dicts: ok, the loader would
+    take it (its check byte right, and no gap in it from its sync on: gap).
+    A header with a gap in it, or one that says it has no bytes or less
+    than none, is a damaged one, whatever its check says: listed with no
+    data, and what comes after it is looked through for the next"""
     dec = Decoder()
     found = []
     i = dec.find_sync(pulses, start)
     if i is None:
         return found
-    dec.core = True                     # every block after the core's
     n = s1_pages * 256
     data, i = dec.read_bytes(pulses, i, n + 1)
-    found.append(dict(kind='core', addr=0x0400, data=bytes(data[:n]),
-                      ok=len(data) == n + 1 and xor_all(data[:n]) == data[n],
+    dec.core = True                     # every block after the core's
+    found.append(dict(kind='core', addr=0x0400, data=bytes(data[:n]), gap=dec.gap,
+                      ok=len(data) == n + 1 and xor_all(data[:n]) == data[n] and not dec.gap,
                       period=dec.period, pulse=i))
     while True:
         i = dec.find_sync(pulses, i)
@@ -396,11 +644,13 @@ def decode_turbo(pulses, start, s1_pages):
         addr = hdr[0] | hdr[1] << 8
         hi = hdr[3] if hdr[2] == 0 else hdr[3] - 1
         ln = hi * 256 + hdr[2]
-        raw, i = dec.read_bytes(pulses, i, ln + 2, m, pfx)   # pad, data, check
+        raw = b''
+        if ln > 0 and not dec.gap:
+            raw, i = dec.read_bytes(pulses, i, ln + 2, m, pfx)   # pad, data, check
         raw = raw[1:]
-        data = bytes(b ^ hdr[4] for b in raw[:ln])
-        ok = len(raw) == ln + 1 and xor_all(data) == raw[ln]
+        data = bytes(b ^ hdr[4] for b in raw[:max(0, ln)])
+        ok = raw != b'' and len(raw) == ln + 1 and xor_all(data) == raw[ln] and not dec.gap
         found.append(dict(kind='block', addr=addr, data=data, key=hdr[4], flags=hdr[5],
-                          seq=hdr[6], prog=hdr[7], ok=ok, period=dec.period, pulse=i,
+                          seq=hdr[6], prog=hdr[7], ok=ok, gap=dec.gap, period=dec.period, pulse=i,
                           m=m, prefix=pfx))
     return found

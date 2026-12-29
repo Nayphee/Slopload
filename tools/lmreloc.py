@@ -87,6 +87,26 @@ def decode(body, nparts):
     return lists, bank
 
 
+def validate(parts, lists, bank):
+    """Check both JSON and binary relocation tables before moving a module."""
+    def offsets(values, size, label):
+        if not isinstance(values, list):
+            raise Bad(f"{label} must be a list of offsets")
+        seen = set()
+        for n in values:
+            if type(n) is not int or not 0 <= n < size:
+                raise Bad(f"{label} needs integer offsets from 0 to {size - 1}, got {n!r}")
+            if n in seen:
+                raise Bad(f"{label} repeats offset {n}")
+            seen.add(n)
+
+    if len(lists) != len(parts):
+        raise Bad(f"{len(lists)} relocation lists for {len(parts)} parts")
+    for i, ((addr, data), entries) in enumerate(zip(parts, lists)):
+        offsets(entries, len(data), f"relocs.lists[{i}] (part at ${addr:04X})")
+    offsets(bank, 32, 'relocs.bank')
+
+
 def split(d):
     """a .lm file's bytes: (parts [(address, bytes)], relocations or None)"""
     parts, rel, i = [], None, 0
@@ -105,9 +125,7 @@ def split(d):
         i += 4 + n
     if rel is not None:
         rel = decode(rel, len(parts))
-        for (a, data), offs in zip(parts, rel[0]):
-            if offs and offs[-1] >= len(data):
-                raise Bad(f"a relocation past its part's end (${a:04X})")
+        validate(parts, *rel)
     return parts, rel
 
 

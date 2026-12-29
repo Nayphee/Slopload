@@ -95,7 +95,7 @@ def work_disk(path, kind='d64'):
     takes off what it doesn't use and puts its own files on"""
     if os.path.exists(path):
         os.remove(path)
-    cmd = [C1541, '-format', f'slopload {version()},sl', kind, path]
+    cmd = [C1541, '-format', f'{disk_name()},sl', kind, path]
     for f, name in [t for t in TOOLS if t[1] in ('slopload64', 'tapwriter')] + \
             [t for n in ('petscii-lm', 'sid-slm', 'picture-lm', 'petscii-ed') for t in TOOLS if t[1] == n]:
         cmd += ['-write', os.path.join(BUILD, f), name]
@@ -112,12 +112,22 @@ def write_disk(path, kind, title, files, room=None):
     blocks = sum(-(-os.path.getsize(src) // 254) for src, _ in files)
     if room is not None and blocks > room:
         raise SystemExit(f"{os.path.basename(path)}: {blocks} blocks, {room} on the disk")
-    if os.path.exists(path):
-        os.remove(path)
-    cmd = [C1541, '-format', title, kind, path]
+    # made beside the one there is and put in its place whole: what goes
+    # wrong leaves that one as it was
+    made = path + '.new'
+    cmd = [C1541, '-format', title, kind, made]
     for src, name in files:
         cmd += ['-write', src, name]
-    subprocess.run(cmd, check=True, capture_output=True)
+    try:
+        if os.path.exists(made):
+            os.remove(made)
+        r = subprocess.run(cmd, capture_output=True, text=True, errors='replace')
+        if r.returncode or not os.path.exists(made):
+            raise SystemExit(f"{os.path.basename(path)}: c1541 failed: {(r.stderr or r.stdout).strip()[-300:]}")
+        os.replace(made, path)
+    finally:
+        if os.path.exists(made):
+            os.remove(made)
     return blocks
 
 
@@ -151,10 +161,6 @@ def asm_bytes(label, data, per=16):
     return out
 
 
-def lohi(name, vals):
-    return asm_bytes(name + 'lo', [v & 255 for v in vals]) + asm_bytes(name + 'hi', [v >> 8 for v in vals])
-
-
 # SlopLoad 64's effect list: a few words on each (26 characters at most; kept short: room)
 
 
@@ -176,14 +182,24 @@ def head_line(name, sub, colour):
 
 
 def version():
-    """the release (VERSION): on the disks' name ("slopload 0.10.0"), 16
-    characters at most"""
+    """the release (VERSION): in the tools' title lines and, through
+    disk_name(), on the disks"""
     try:
         v = open(os.path.join(ROOT, 'VERSION')).read().strip()
     except OSError:
         v = 'dev'
-    assert len('slopload ' + v) <= 16, v
     return v
+
+
+def disk_name():
+    """the tools disks' name: "slopload 0.10.0". A disk's name holds 16
+    characters, and "slopload 1.0-rc10" was the first with 17: a release
+    that doesn't fit goes on without its hyphens ("slopload 1.0rc10")"""
+    name = 'slopload ' + version()
+    if len(name) > 16:
+        name = 'slopload ' + version().replace('-', '')
+    assert len(name) <= 16, name
+    return name
 
 
 def payload():
@@ -235,7 +251,7 @@ def payload():
     # addresses; SlopLoad 64 writes the modules' and the step into its 12
     # bytes at swvec, and puts it on tape as the first module's last part
     sw = S.chain_shim(dict(frame=0, stop=0), dict(init=0, frame=0, stop=0), 0, cs)
-    cl = S.sym('chain_placed')
+    cl = sw['labs']
     assert sw['data'][cl['cafr'] - sw['addr']:] == bytes(12) and cl['cpst'] == cl['cafr'] + 10
     assert sw['data'][cl['cst'] + 1 - sw['addr']] == 0 and sw['data'][cl['csl'] + 2 - sw['addr']] == 0xc0
     out += ["", "; a chain's switch (src/chain.asm): its 12 bytes at swvec filled in, and",
@@ -476,6 +492,10 @@ def words():
 
 
 def main():
+    import shutil
+    if not shutil.which(C1541):                 # (asked first: it used to go as far as taking a disk away)
+        raise SystemExit(f"c64build: no c1541 at {C1541}: it is VICE's disk tool, and makes the disks. Set"
+                         " VICE_C1541 to where it is. Nothing was built")
     payload()
     ws = words()
     org, data, labs = B.assemble(os.path.join(C64, 'slopload64.asm'), 'slopload64', {},
@@ -721,11 +741,11 @@ def main():
     demo_slm()
     tools = [(os.path.join(BUILD, f), n) for f, n in TOOLS]
     ASSETS = assets()
-    v = version()
-    bt = write_disk(os.path.join(BUILD, TOOLS_DISK), 'd64', f'slopload {v},sl', tools, 664)
+    name = disk_name()
+    bt = write_disk(os.path.join(BUILD, TOOLS_DISK), 'd64', f'{name},sl', tools, 664)
     bd = write_disk(os.path.join(BUILD, DOCS_DISK), 'd64', 'slopload docs,sd', DOCS, 664)
     ba = write_disk(os.path.join(BUILD, ASSETS_DISK), 'd64', 'slopload assets,sa', ASSETS, 664)
-    write_disk(os.path.join(BUILD, ALL_DISK), 'd81', f'slopload {v},sl', tools + ASSETS + DOCS, 3160)
+    write_disk(os.path.join(BUILD, ALL_DISK), 'd81', f'{name},sl', tools + ASSETS + DOCS, 3160)
     for gone in ('slopload64.d64', 'slopload64-b.d64', 'slopload64-c.d64'):     # (the disks as they were to
         if os.path.exists(os.path.join(BUILD, gone)):                          # 0.20.0: by side, not by kind)
             os.remove(os.path.join(BUILD, gone))
@@ -744,4 +764,6 @@ def main():
 
 
 if __name__ == '__main__':
+    import fileguard
+    fileguard.no_arguments(__doc__)
     main()

@@ -50,6 +50,16 @@ def make(mains, lowers=()):
         raise Fail("the first program isn't a module: no 'PLG1' at its start")
     if len(d) < 32:
         raise Fail(f"the first program isn't a module: its header is 32 bytes, this is {len(d)}")
+    # what a .lm can't hold (LMFORMAT.md), or no tool would take: a part at
+    # $0000 reads as the relocations' start, and was lost without a word
+    for k, (at, body) in enumerate(parts):
+        if not at:
+            raise Fail(f"program {k + 1} loads at $0000: not a module's part")
+        if at + len(body) > 0x10000:
+            raise Fail(f"program {k + 1} runs past $FFFF (${at:04X}, {len(body)} bytes)")
+        for j, (other, o) in enumerate(parts[:k]):
+            if at < other + len(o) and other < at + len(body):
+                raise Fail(f"programs {j + 1} and {k + 1} are in the same memory (${max(at, other):04X})")
     if not lowers:
         return LR.join(parts), parts, None
     lowers = list(lowers)
@@ -72,11 +82,17 @@ def make(mains, lowers=()):
     return LR.join(parts, rel), parts, rel
 
 
-def main(argv):
-    if len(argv) < 2 or argv[0].startswith('-'):
+def tool(argv):
+    asked = any(a.lower() in ('-h', '-help', '--help') for a in argv)
+    odd = [a for a in argv if a.startswith('-') and a != '-lower']
+    if asked or len(argv) < 2 and not odd:
         print(__doc__)
-        return 1
+        return 0 if asked else 1
     out, rest = argv[0], argv[1:]
+    if odd or argv.count('-lower') > 1 or out == '-lower' or rest[0] == '-lower':
+        print("prglm: " + (f"unknown option {odd[0]}" if odd else "OUT.lm and MAIN.prg first, then -lower once"),
+              file=sys.stderr)
+        return 1
     lower = []
     if '-lower' in rest:
         i = rest.index('-lower')
@@ -84,12 +100,14 @@ def main(argv):
         if not lower:
             print("prglm: -lower takes the programs assembled a bank lower", file=sys.stderr)
             return 1
+    import fileguard as G
     try:
+        G.output(out, rest + lower)             # asked before the work: not over a program it reads
         lm, parts, rel = make([load(p) for p in rest], [load(p) for p in lower])
-    except (Fail, LR.Bad) as ex:
+        G.write(out, lm)
+    except (Fail, LR.Bad, G.Refused) as ex:
         print(f"prglm: {ex}", file=sys.stderr)
         return 1
-    open(out, 'wb').write(lm)
     for a, d in parts:
         print(f"  ${a:04X}-${a + len(d) - 1:04X}  {len(d)} bytes")
     if rel:
@@ -98,6 +116,13 @@ def main(argv):
         print("  no relocations (no -lower): it can't move for a chain")
     print(f"{out}: {len(lm)} bytes")
     return 0
+
+
+def main(argv):
+    """the tool as one run: it writes over no file the run reads (fileguard.py)"""
+    import fileguard as G
+    with G.run():
+        return tool(argv)
 
 
 if __name__ == '__main__':
