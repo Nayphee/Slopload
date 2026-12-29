@@ -632,8 +632,7 @@ rdfile  ldx #<tx_reading
         bne @1
         inc p1+1
 @1      jsr readst
-        and #$40
-        bne @end
+        bne @st
         lda p1+1
         cmp fend+1
         bcc @r
@@ -643,6 +642,12 @@ rdfile  ldx #<tx_reading
         jsr @cl                 ; too long
         ldx #<tx_long
         ldy #>tx_long
+        jmp say
+@st     and #$bf                ; (its end, or a read error?)
+        beq @end
+        jsr @cl
+        ldx #<tx_rderr
+        ldy #>tx_rderr
         jmp say
 @end    jsr @cl
         clc
@@ -665,10 +670,10 @@ apic    ldx #<tx_fmts           ; the formats it reads
         ldx #<q_pdrive
         ldy #>q_pdrive
         jsr askfile
+        ldx fnl
+        beq @k0                 ; (return alone: kept, and its drive)
         sta prgdev
-        lda fnl
-        beq @k0                 ; (return alone: kept)
-        cmp #1
+        cpx #1
         bne @r
         lda fnbuf
         cmp #'-'                ; (- or drive 0: no picture to take)
@@ -856,12 +861,12 @@ aspr    ldx #<tx_sprf           ; what a sprites' file is
         ldx #<q_sdrive
         ldy #>q_sdrive
         jsr askfile
-        sta sdev
-        lda fnl
+        ldx fnl
         bne @nm
-        clc                     ; (return alone: kept)
+        clc                     ; (return alone: kept, and their drive)
         rts
-@nm     cmp #1
+@nm     sta sdev
+        cpx #1
         bne @r
         lda fnbuf
         cmp #'-'
@@ -1916,7 +1921,7 @@ tx_isa  text "a picture in ",0
 tx_notspr text "not one or two sprites (64 bytes each;",13,"63 will do, after a .prg's address)",13,0
 tx_badcol text "colours are hex digits: 0-9, a-f",13,0
 tx_off  text "they run off the picture: move them (3)",13,0
-tx_after text "choose it in slopload 64: 3, the module",13,0
+tx_after text 13,"choose it in slopload 64: 3, the module",13,0
 q_pdrive text "drive with the picture [",0
 q_ddrive text "drive [",0
 q_sdrive text "drive with the sprites [",0

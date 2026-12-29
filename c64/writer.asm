@@ -272,7 +272,7 @@ housr   lda dcnt
         lda tselb
         sta tsel
 @x      rts
-@end    jmp nextsec
+@end                            ; (on into nextsec)
 
 ; ------------------------------------------------------------
 ; nextsec  the next section from secp on

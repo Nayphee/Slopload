@@ -140,16 +140,13 @@ again   ldx #$ff
         jsr chrout
         jsr master
         bcs mfail
-mdone   ldx #<tx_done           ; (tests stop here: done
-        ldy #>tx_done
-        jsr print
+mdone   jsr pri                 ; (tests stop here: done
+        word tx_done
         jmp mnext
-mfail   ldx #<tx_fail           ; ... or here: stopped)
-        ldy #>tx_fail
-        jsr print
-mnext   ldx #<tx_again
-        ldy #>tx_again
-        jsr print
+mfail   jsr pri                 ; ... or here: stopped)
+        word tx_fail
+mnext   jsr pri
+        word tx_again
 @k      jsr getin
         beq @k
         jsr uinit
@@ -163,43 +160,31 @@ rtiv    rti
 ; ------------------------------------------------------------
 master  jsr mkcore
         jsr mkhead
-        lda #<romh1             ; the KERNAL file, both copies of each block
-        sta p1
-        lda #>romh1
-        sta p1+1
+        jsr sp1                 ; the KERNAL file, both copies of each block
+        word romh1
         lda #$89
         ldx #<header
         ldy #>header
         jsr romexp192
-        lda #<romtmp            ; (the repeat differs only in its countdown:
-        sta p1                  ; its first 45 symbol bytes kept, rom45)
-        lda #>romtmp
-        sta p1+1
+        jsr sp1                 ; (the repeat differs only in its countdown:
+        word romtmp             ; its first 45 symbol bytes kept, rom45)
         lda #$09
         ldx #<header
         ldy #>header
         jsr romexp192
-        lda #<romh2
-        sta p1
-        lda #>romh2
-        sta p1+1
+        jsr sp1
+        word romh2
         jsr rom45
-        lda #<romd1
-        sta p1
-        lda #>romd1
-        sta p1+1
+        jsr sp1
+        word romd1
         lda #$89
         jsr romexps1
-        lda #<romtmp
-        sta p1
-        lda #>romtmp
-        sta p1+1
+        jsr sp1
+        word romtmp
         lda #$09
         jsr romexps1
-        lda #<romd2
-        sta p1
-        lda #>romd2
-        sta p1+1
+        jsr sp1
+        word romd2
         jsr rom45
         lda opt_out             ; in one go?
         ora xmem
@@ -224,9 +209,8 @@ master  jsr mkcore
         jsr presspl
         bcc @w
         rts
-@w      ldx #<tx_wcore
-        ldy #>tx_wcore
-        jsr print
+@w      jsr pri
+        word tx_wcore
         jsr motoron
         jsr blank
         lda #<seclist
@@ -244,9 +228,8 @@ master  jsr mkcore
 ; tape code never used, so any KERNAL will do, one without tape routines
 ; too: see cirq)
 ;   out:  c set if run/stop was pressed instead
-presspl ldx #<tx_press
-        ldy #>tx_press
-        jsr print
+presspl jsr pri
+        word tx_press
         lda $00                 ; the write line and the motor outputs
         ora #$28
         sta $00
@@ -286,9 +269,8 @@ tmaster jsr secend
         jsr tapopen
         bcs @x
         jsr taphead
-        ldx #<tx_wcore
-        ldy #>tx_wcore
-        jsr print
+        jsr pri
+        word tx_wcore
         jsr tapout
         lda #<seclist
         ldx #>seclist
@@ -365,9 +347,8 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
         jsr tapopen
         bcs @err2
         jsr taphead
-        ldx #<tx_wall
-        ldy #>tx_wall
-        jsr print
+        jsr pri
+        word tx_wall
         jsr tapout
         lda #<seclist
         ldx #>seclist
@@ -379,9 +360,8 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
         rts
 @tape   jsr presspl             ; the cassette
         bcs @err2
-        ldx #<tx_wall
-        ldy #>tx_wall
-        jsr print
+        jsr pri
+        word tx_wall
         jsr motoron
         jsr blank
         lda #<seclist
@@ -393,9 +373,8 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
         clc
         rts
 @full   jsr closeprg            ; it doesn't fit: a block at a time
-        ldx #<tx_xfull
-        ldy #>tx_xfull
-        jsr print
+        jsr pri
+        word tx_xfull
         lda #0
         sta xmem
         jmp master

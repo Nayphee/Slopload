@@ -58,14 +58,11 @@ pend    word 0
 eof     byte 0
 rdpos   word 0                  ; the address of the next byte read from it
 nblk    byte 0
-tapn    byte 0,0,0              ; pulses on the whole tape
 totlive word 0
 done    word 0
-npt     byte 0                  ; boundary points (2 + 2 x maxclaim)
-ptl     byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0     ; (54)
-        byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-pth     byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-        byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+npt     byte 0                  ; boundary points (2 + 2 x maxclaim: 54), kept while
+ptl     = $be00                 ; the blocks are planned alone (bounds, addparts): in
+pth     = ptl+54                ; the scratch where names are listed (files.asm)
 
 ; ------------------------------------------------------------
 ; plan  the blocks, in tape order (bal.. arrays, nblk)
@@ -150,9 +147,8 @@ plan    lda #0
         lda totlive
         ora totlive+1
         bne @cn
-        ldx #<tx_bnone
-        ldy #>tx_bnone
-        jsr print
+        jsr pri
+        word tx_bnone
         sec
         rts
 @cn     lda nblk
@@ -160,10 +156,11 @@ plan    lda #0
         lda #1
         jsr addparts            ; what loads after it
         bcs @x
+        jsr kvback              ; (the KERNAL's variables, if the tune wrote them)
+        bcs @x
         ldx nblk                ; flags at the ends
         cpx t7
         beq @nolater
-        ldx nblk
         lda bfl-1,x             ; the last of all
         ora #f_last
         sta bfl-1,x
@@ -172,7 +169,7 @@ plan    lda #0
         ora #$40                ; the first after the game: the long pilot
         sta bset,x
         lda #0
-        beq @ml
+        byte $2c                ; (bit: over the lda)
 @nolater
         lda #f_last
 @ml     ora #f_mainend          ; the last that loads while it runs
@@ -187,6 +184,62 @@ plan    lda #0
 @x      rts
 
 tx_bnone text "the program loads where the modules",13,"are: the second would show for no time",13,0
+
+; kvback  a tune that writes the KERNAL's variables $0281-$02a5 (BASIC's
+; memory limits, the screen's page, the RS232 flags the disk routines
+; wait on): one more block after the program's last, as a cold start has
+; them. The exit's CINT and BASIC's start don't set them, so the program
+; started with its text on another page, or not at all. The same for $b2-
+; $c0, as a LOAD from tape has them (the tape buffer's address, the file's
+; name and device, the motor): a program that goes on to use the tape
+;   out:  c set if there are too many blocks (said)
+kvback  lda muse
+        beq @ok                 ; (c clear)
+        lda #<kvars
+        sta t0
+        lda #<(kvars+kvlen)
+        sta t2
+        lda #>kvars
+        sta t1
+        sta t3
+        jsr rovlw               ; (its workspace)
+        bcc @z
+        jsr sp1
+        word kvdata
+        lda #kvlen
+        jsr @add
+        bcs @x
+@z      lda mzp+22              ; $b2-$b7,
+        and #$fc
+        ora mzp+23              ; $b8-$bf
+        bne @t
+        lda mzp+24              ; and $c0: the tape's
+        lsr
+        bcc @ok
+@t      jsr sp1
+        word kzdata
+        lda #$b2
+        sta t0
+        lda #0
+        sta t1
+        lda #kzlen
+@add    ldx nblk
+        cpx #maxblk
+        bcs @many
+        sta t2
+        lda #0
+        sta t3
+        sta amsrc
+        jsr addmem
+@ok     clc
+@x      rts
+@many   jmp many
+kvars   = $0281
+kvlen   = 37
+kzlen   = 15
+kzdata  byte $3c,$03,0,0,0,0,0,0,1,0,0,0,0,0,7
+kvdata  byte $00,$08,$00,$a0,$00,$0e,$00,$04,0,0,0,0,0,0,0,0,0,0,0
+        byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 nbootb  = hpool+1                ; the music first: the boot's blocks (the tune, its player)
 ndrawb  = nbootb+1              ; a picture drawn in: its first block loaded after it starts
 nhand   = ndrawb+1              ; ... and the module's after them: its player hands over
@@ -241,9 +294,8 @@ timepass
         bmi @go
         clc
         rts
-@go     ldx #<tx_ana
-        ldy #>tx_ana
-        jsr print
+@go     jsr pri
+        word tx_ana
         jsr rdstart
         ldx #3
 @z      sta tsum,x
@@ -285,13 +337,13 @@ timepass
         txa
         and #3
         bne @k
-        ldx blk                 ; the last that loads while it runs
-        lda bfl,x
+@n      ldx blk                 ; the last that loads while it runs (the
+        lda bfl,x               ; module's own, if none of the program does)
         and #f_mainend
         bne @end
-@n      inc blk
+        inc blk
         bne @b
-@end    jsr @cl
+@end    jsr tpcl
         ldx #0                  ; the sum / 65536, 15s out of it (past 255: 255)
 @d      sec
         lda tsum+2
@@ -314,7 +366,8 @@ timepass
 @h      clc                     ; (hput keeps the flags)
         jmp lbput
 @e      sec
-@cl     php
+; tpcl  a pass over the program's blocks done: its file closed (c kept)
+tpcl    php
         lda #13
         jsr chrout
         jsr closeprg
@@ -603,9 +656,9 @@ addparts
         jmp @s
 @ok     clc
         rts
-@many   ldx #<tx_many
-        ldy #>tx_many
-        jsr print
+@many                           ; (on into many)
+many    jsr pri
+        word tx_many
         sec
         rts
 
@@ -980,7 +1033,11 @@ corefx  lda corefxs
 corefxd lda corefxs
         beq @x
         dec corefxs
-        jsr fxflip
+        lda #0                  ; the effect's fields first as core_fx has them
+        sta fxcol               ; (classic from black, no cycle): the pairs are
+        sta fxcy                ; made for those, and what the last tape's effect
+        jsr fxseti              ; left there stayed in the core (its bytes, the
+        jsr fxflip              ; stores' opcodes, the cycle's inc)
         ldx #30
         jsr cmv
         jsr mvdn
@@ -991,10 +1048,8 @@ corefxd lda corefxs
         bpl @z
 @x      rts
 ; fxflip: each pair of fxd: on by its gap, xor its byte
-fxflip  lda #<coreb
-        sta p1
-        lda #>coreb
-        sta p1+1
+fxflip  jsr sp1
+        word coreb
         lda #<fxd
         sta p3
         lda #>fxd
@@ -1035,16 +1090,20 @@ fxflip  lda #<coreb
 ; value, for and, ora and eor), the colour it starts from, its stores'
 ; opcodes on and off, and their places (slopload.py's stripe_fx)
 ;   uses: a, x, y
-fxset   lda opt_fxb             ; the effect and its colour: opt_fx's, or
+; fxseti  ... the effect a (its place in slopload.py's FX), its colour
+; fxcol, the cycle fxcy
+fxset   lda opt_cyc
+        sta fxcy
+        lda opt_fxb             ; the effect and its colour: opt_fx's, or
         sta fxcol               ; the plain one (one colour with the cycle)
         lda opt_fx
         ldx opt_lines
         cpx #st_fx
-        beq @e
+        beq fxseti
         jsr flatcol
         sta fxcol
         lda #fxplain
-@e      sta fxi
+fxseti  sta fxi
         sta t0                  ; (x 10: its bytes in fxtpl)
         asl a
         asl a
@@ -1065,12 +1124,22 @@ fxset   lda opt_fxb             ; the effect and its colour: opt_fx's, or
         tay
         lda opt_fxn
         sta coreb+cfxp,y
-@nv     lda fxcol
+@nv     ldy #4                  ; what the cycle changes, without it: lda #
+@bc     lda fxbct,y             ; the colour, sta $d020 (stron); a branch past
+        sta coreb+cfxbc-1,y     ; the cycle's bytes (the third a $d0 as inc
+        dey                     ; $d020's)
+        bpl @bc
+        lda fxcol
         sta coreb+cfxbc
+        lda #$d0
+        sta coreb+cfxcyc
+        lda #$01
+        sta coreb+cfxcyc+1
+        lda fxcol
         ldy fxcof,x             ; line: the border's colour in the effect too
         beq @nb
         sta coreb+cfxp,y
-@nb     lda opt_cyc             ; -cycle: inc $d020 at each page; line: its
+@nb     lda fxcy                ; -cycle: inc $d020 at each page; line: its
         beq @nc                 ; border's colour one on at each block (in
         lda fxcof,x             ; stron, at a good block's end)
         bne @lc
@@ -1078,8 +1147,6 @@ fxset   lda opt_fxb             ; the effect and its colour: opt_fx's, or
         sta coreb+cfxcyc
         lda #$20
         sta coreb+cfxcyc+1
-        lda #$d0
-        sta coreb+cfxcyc+2
         bne @nc
 @lc     clc                     ; inc the border's colour's byte; cmp #$00
         adc #cfxslo
@@ -1112,15 +1179,15 @@ fxset   lda opt_fxb             ; the effect and its colour: opt_fx's, or
         rts
 fxi     byte 0                  ; the effect (fxplain: the plain one)
 fxcol   byte 0                  ; ... the colour it starts from
+fxcy    byte 0                  ; ... and the cycle
+fxbct   byte $a9,$00,$8d,$20,$d0
 
 ; c2fix  core_stripes' moved bytes: a = 0 adds each delta, $ff takes it
 ; off (as the delta eor $ff, plus 1); each a byte, its gap from the last
 ; (6 bits) and its delta's code (2 bits: +3, +15, -1, 0)
 c2fix   sta t4
-        lda #<coreb
-        sta p1
-        lda #>coreb
-        sta p1+1
+        jsr sp1
+        word coreb
         ldx #0
 @l      lda c2d,x
         lsr a
@@ -1374,11 +1441,10 @@ rombyte sta t3
 @zero   lda #0
         jsr putsym
         lda #1
-        jmp putsym
+        bne putsym              ; (always)
 @one    lda #1
         jsr putsym
-        lda #0
-        jmp putsym
+        lda #0                  ; (on into putsym)
 
 ; putsym  symbol a (0-3) into the bytes at p1, 4 a byte, first at the top
 putsym  ldy symskip
@@ -1408,9 +1474,8 @@ putsym  ldy symskip
 ; read and its coding chosen on the way (anablk)
 ;   out:  c set on an error (said)
 ; ------------------------------------------------------------
-tapsize ldx #<tx_ana
-        ldy #>tx_ana
-        jsr print
+tapsize jsr pri
+        word tx_ana
         jsr tapbase
         jsr rdstart
 @b      lda blk
@@ -1427,16 +1492,8 @@ tapsize ldx #<tx_ana
         jsr bpulses
         inc blk
         jmp @b
-@x      lda #13
-        jsr chrout
-        jsr closeprg
-        clc
-        rts
-@e      lda #13
-        jsr chrout
-        jsr closeprg
-        sec
-        rts
+@x      clc
+@e      jmp tpcl
 tx_ana  text "choosing each block's coding",0
 
 ; tapbase  tapn: the KERNAL file and the core (its pilot, sync, 1025
@@ -1453,9 +1510,7 @@ tapbase lda #<romtotal
         lda #<pilcore
         ldx #>pilcore
         jsr pilotn
-        lda t0
-        ldy t1
-        jsr addn
+        jsr addt
         lda #<4100
         ldy #>4100
         jsr addn
@@ -1537,27 +1592,23 @@ tapchk  lda tapn                ; its blocks
         lda tfree+1
         sbc tneed+1
         bcs @ok
-        ldx #<tx_room1          ; "not enough room on drive 9:"
-        ldy #>tx_room1
-        jsr print
+        jsr pri                 ; "not enough room on drive 9:"
+        word tx_room1
         lda tapdev
         ldx #0
         jsr prdec16
-        ldx #<tx_room2
-        ldy #>tx_room2
-        jsr print
+        jsr pri
+        word tx_room2
         lda tneed
         ldx tneed+1
         jsr prdec16
-        ldx #<tx_room3
-        ldy #>tx_room3
-        jsr print
+        jsr pri
+        word tx_room3
         lda tfree
         ldx tfree+1
         jsr prdec16
-        ldx #<tx_room4
-        ldy #>tx_room4
-        jsr print
+        jsr pri
+        word tx_room4
         lda #0                  ; (no keys from before)
         sta $c6
 @k      jsr getin
@@ -1578,6 +1629,10 @@ tx_room2 text ":",13,0
 tx_room3 text " blocks needed, ",0
 tx_room4 text " free",13,"(a 1581, a cmd drive or an sd2iec)",13,13
         text "another disk in: return to look again;",13,"another key stops",13,0
+
+; tapn + pulses: addt t0/t1, addty t0/y, addn a/y
+addt    ldy t1
+addty   lda t0
 addn    clc
         adc tapn
         sta tapn
@@ -1811,10 +1866,8 @@ readblk ldx blk
 freq    byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 
 ; bdata  p1: the block's data, t2/t3 its length; bnext: on a byte
-bdata   lda #<(blkb+10)
-        sta p1
-        lda #>(blkb+10)
-        sta p1+1
+bdata   jsr sp1
+        word (blkb+10)
         ldx blk
         lda bll,x
         sta t2
@@ -1831,17 +1884,15 @@ bnext   inc p1
         rts
 
 ; showblk  "block n of m: $aaaa-$bbbb"
-showblk ldx #<tx_blk
-        ldy #>tx_blk
-        jsr print
+showblk jsr pri
+        word tx_blk
         lda blk
         clc
         adc #1
         ldx #0
         jsr prdec16
-        ldx #<tx_of
-        ldy #>tx_of
-        jsr print
+        jsr pri
+        word tx_of
         lda nblk
         ldx #0
         jsr prdec16
@@ -1857,13 +1908,10 @@ showblk ldx #<tx_blk
         lda bah,x
         adc blh,x
         sta t1
+        ldy bal,x
         lda bah,x
-        pha
-        lda bal,x
-        pla
         tax
-        ldy blk
-        lda bal,y
+        tya
         jsr prhex4
         lda #'-'
         jsr chrout

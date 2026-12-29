@@ -21,8 +21,8 @@
 ;     a jump out of the tune's whole pages is checked (trchk);
 ;   - the commonest opcodes have handlers of their own, the rest are
 ;     decoded (trgen); cycles are the real NMOS counts, added after.
-;     Of the illegal opcodes sim6502 runs, only lax, sax and the nops run
-;     here (the others are refused, 12: one tune in 400 in HVSC ran any:
+;     Of the illegal opcodes sim6502 runs, only lax, sax and most nops run
+;     here (trbadb; the others are refused, 12: one tune in 400 in HVSC ran any:
 ;     lax).
 ; Flags: z and n as bytes (trnzl, trnzh), c in trrc; adc/sbc run on the
 ; real cpu with the tune's c, d and v (i set).
@@ -70,6 +70,9 @@ trwpt  = $a100                  ; write page table: $a0-$bf a real page, else a 
                                 ;   $20 zero page, $21 stack, $22 SID, $23 VIC/CIAs/...
 trzpg  = $a200                  ; the tune's zero page
 trstk  = $a300                  ; its stack page
+trs0   = $f7                    ; the stack pointer before a call's jsr (sidfile.py's TuneSim:
+                                ; not $ff, so a tune that sets it as a call from the top
+                                ; would have it loses its return here)
 trzpw  = $a400                  ; zero page written: not 0 per address
 trzero = $a500                  ; zeros: RAM never written reads these
 trtab  = $a600                  ; the dispatch: a handler per opcode (2 pages)
@@ -109,10 +112,18 @@ trln0  = $aa3b                  ; (2) the play calls' start: the line,
 trr0   = $aa3d                  ; ... and cycle in it
 tri    = $aa3e                  ; the tune's i flag (bit 2)
 trhov  = $aa3f                  ; more than 32 stores to patch
-trz1   = $aa40
-trfi   = $aa40                  ; the pool: the next page from the list's front,
-trbi   = $aa41                  ; ... and past the last one free at its back
-trpa   = $aa42                  ; trpair's first page
+trlt0  = $aa40                  ; (2) CIA 1 timer A's latch as init left it (0: it set none)
+trisf  = $aa42                  ; not 0: it had the interrupts off
+trlook = $aa43                  ; not 0: it read the I/O as it played
+trhid  = $aa44                  ; not 0: trhide's calls, the I/O hidden from it
+trz1   = $aa45
+trfi   = $aa45                  ; the pool: the next page from the list's front,
+trbi   = $aa46                  ; ... and past the last one free at its back
+trpa   = $aa47                  ; trpair's first page
+trhval = $aa48                  ; trhide: the byte the I/O reads, with
+trhlo  = $aa49                  ; ... the address's low byte added ($ff) or not (0),
+trhn   = $aa4a                  ; (2) the calls still to come,
+trhrd  = $aa4c                  ; not 0: this call read it
 
 ; ---- the interface
 tr_load  word 0                 ; in: the tune's load address,
@@ -137,12 +148,13 @@ tr_slog  word 0                 ; init's SID writes noted here (0: not): a
                                 ; register (0-31) and its value each, 64 at
                                 ; most (sidcut.asm's after-init stub)
 tr_nslog byte 0                 ; out: how many ($ff: more than 64)
-tr_err   byte 0                ; out: 0, or why it is refused (1-15),
+tr_err   byte 0                ; out: 0, or why it is refused (1-22),
 tr_erra  word 0                 ; the address involved,
 tr_errv  byte 0                 ; a value ($01's),
 tr_nws   byte 0                 ; workspace runs (tr_ws),
 tr_cyc   word 0                 ; the longest play call, cycles (jsr+rts included),
-tr_latch word 0                 ; CIA 1 timer A's latch as the tune left it,
+tr_latch word 0                 ; CIA 1 timer A's latch as init left it (or,
+                                ; 0 there, as the last call did),
 tr_zp    byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 tr_ws    byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
          byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
@@ -152,13 +164,20 @@ tr_pat   byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 
 ; ------------------------------------------------------------
 ; trial   one run: init once (a = tr_song), then tr_calls play calls
-; tstrip  the whole check: trial, then (no refusal, stores to patch)
-;         the patches into the tune's bytes at tr_src (nop #, and a nop
-;         for a 3-byte store) and a second run: it must write nothing
-;         the loader can't allow (14), the same SID writes (15)
+; tstrip  the whole check: trial, then (no refusal, stores or seis to
+;         patch) the patches into the tune's bytes at tr_src (nop #, and
+;         a nop for a 3-byte store; a nop for a sei: the loader reads the
+;         tape by interrupts) and a second run: all the first is refused
+;         for (without its sei, a tune that looks at the interrupt flag
+;         goes another way), and it must write nothing the
+;         loader can't allow (14), have the interrupts on all through
+;         (18), the same SID writes (15). Last, it plays on with the I/O
+;         hidden, as the fade-out has it, comes back each time (22), and
+;         does nothing there that it is refused for in the second run
 ;   in:   tr_load ... tr_scr
-;   out:  tr_err ... tr_pat (the first run's; tr_pat the stores to
-;         patch: patched by tstrip, and left so when it refuses 14/15)
+;   out:  tr_err ... tr_pat (tr_latch the first run's, the rest the
+;         last's; tr_pat the stores to patch: patched by tstrip, and left
+;         so when it refuses 14/15)
 ;   uses: a, x, y, $40-$5f, $a000-$bfff
 ;   note: a store that writes both what the loader can't allow and
 ;         other memory (sidstrip's 6) is refused only when it does it
@@ -192,11 +211,14 @@ tstrip  lda #1
         lda tr_err
         bne @x
         ora tr_npat
-        beq @x
+        beq @h
         jsr trpatch
         lda #2
         jsr trgo
         jsr trfin2
+        lda tr_err
+        bne @x
+@h      jsr trhide
 @x      pla
         sta $01
         plp
@@ -211,6 +233,7 @@ tstrip  lda #1
 trgo    sta trrun
         lda #0                  ; (init's SID writes: none noted yet)
         sta tr_nslog
+        sta trpcp               ; (BASIC's there: a read's data line, high)
         jsr trsetup             ; (init: trlimo 0)
         lda tr_cut              ; the cut's trace: its own setup
         beq @nc
@@ -219,6 +242,7 @@ trgo    sta trrun
         ldx #0
         jsr trcall
         bne @err
+        jsr trlat               ; (the timer's latch as init leaves it)
         jsr trline              ; play calls start where init ended,
         ldx #2                  ; a frame apart
 @t      lda trlln,x
@@ -274,35 +298,38 @@ trgo    sta trrun
         rts
 trhk    jmp (tr_hook)
 ; ------------------------------------------------------------
-; trcall  one call of the tune, as sim6502's: s = $ff with a return to
-;         $fffe pushed, x = y = 0, the flags as they were
+; trcall  one call of the tune, as sidfile.py's: s = trs0 with a return to
+;         $fffe pushed, x = y = 0, z set, n and c clear
 ;   in:   x = 0 (init) or 2 (play): the address at tr_init+x, a = the
 ;         tune's a, trlimo
 ;   out:  a = 0 (it returned) or a refusal (10-13), z set by a
 ;   uses: a, x, y
 ; ------------------------------------------------------------
 trcall  sta trra
+        sta trnzl               ; (z and n from a: a module loads it last)
         ldy tr_init,x
         lda tr_init+1,x
         sta trpch
         tsx
         stx trsp0
         lda #$ff
-        sta trstk+$ff
+        sta trstk+trs0
         lda #$fd
-        sta trstk+$fe
+        sta trstk+trs0-1
+        lda #trs0-2
         sta trrs
         lda #0
         sta trrx
         sta trry
+        sta trnzh
+        sta trrc
         sta trclk
         sta trclk+1
         sta trclk+2
-        jsr trnorm
         jsr trmapc
         jmp trnext
-; trdone: the call returned to $fffe (or ran a brk); trfail: a refusal
-; in a (10-13), from anywhere in the run: back to trcall's caller
+; trdone: the call returned to $fffe (tro60); trfail: a refusal
+; in a (10-13, 17, 19-21), from anywhere in the run: back to trcall's caller
 trdone  lda #0
 trfail  ldx trsp0
         txs
@@ -333,8 +360,7 @@ trn4c   lda trclk
         sta trclk
         bcc trnext
 trcarj  jsr trcarry
-; trnext: y = the next opcode's offset. Its first 3 bytes become jmp
-; trdone when the tune has returned to $fffe
+; trnext: y = the next opcode's offset
 trnext  cpy #$fd
         bcs tredge
 trnx2   lda (trpcp),y           ; (sidcut.asm puts a jmp to its hook
@@ -386,25 +412,12 @@ trfix   tya                     ; on: the edge pc + its length
         sta trpch
         jsr trmapc
         jmp trnext
-; trnorm: trnext as it is; trjmp: trnext jumps to a/x
-trnorm  lda #$c0                ; cpy #$fd : bcs
-        sta trnext
-        lda #$fd
-        ldx #$b0
-        bne trjmp2
-trjmp   pha
-        lda #$4c
-        sta trnext
-        pla
-trjmp2  sta trnext+1
-        stx trnext+2
-        rts
 
 ; ------------------------------------------------------------
 ; trmapc  the pc's page changed: its real page; out of the tune's
-;         whole pages, trchk: the call's end ($fffe), or code outside
-;         the tune: in memory it wrote, or the pc noted (refusal 1:
-;         the first)
+;         whole pages, trchk: code outside the tune: in memory it wrote,
+;         or the pc noted (refusal 1: the first; $fffe too: only an rts
+;         with the stack back where it was ends the call, tro60)
 ;   in:   trpch, y
 ;   uses: a, x (y kept)
 ; ------------------------------------------------------------
@@ -416,20 +429,8 @@ trmapc  ldx trpch
         and #$3e
         cmp #$10
         bne trchk
-@t      cpx #$ff
-        beq trchk
-        rts
-trchk   cpx #$ff
-        bne @t
-        cpy #$fd
-        beq @r
-        bcc @t
-        cpy #$fe
-        bne @t
-        lda #<trdone            ; after this instruction
-        ldx #>trdone
-        jmp trjmp
-@t      sty trxpc
+@t      rts
+trchk   sty trxpc
         stx trxpc+1
         jsr trintun
         bcs @r
@@ -593,13 +594,44 @@ trrd2   sta @r+2
 ; trrdio  what the tune reads in the I/O: the raster ($d011/$d012),
 ;         oscillator and envelope 3 ($d41b/$d41c) and the CIAs' timers
 ;         ($dc04-$dc07, $dd04-$dd07) move; the rest reads as last
-;         written (0 if never), as TuneSim.io
-;   in:   x = page ($d0-$df), trlo
+;         written (0 if never), as TuneSim.io; for trhide, trhval. A CIA's
+;         interrupt register ($dc0d and $dd0d, every 16 bytes to $ddff; an
+;         index on into $dexx reads $ddxx on its way) takes the tape's
+;         edge from the loader, or that the tape was stopped
+;         (StripSim.icr): one to patch, or by an index or a pointer, or in
+;         the second run, refused, 20
+;   in:   x = page ($d0-$df), trlo, trcol the mode (trgen's), trpcl
 ;   out:  a; y and c kept (x too but for the raster and the timers)
 ;   uses: trt, trt2, trt4
 ; ------------------------------------------------------------
 trrdio  php
+        lda trfrm               ; (its init is over by the fade-out)
+        ora trfrm+1
+        ora trlook
+        sta trlook
         lda trlo
+        and #$0f
+        cmp #$0d
+        bne @nack
+        cpx #$dc
+        bcc @nack
+        cpx #$de
+        bcc @toa
+        bne @nack
+        jsr trcrs
+        beq @de
+        bcc @de
+@toa    jmp @ack
+@de     ldx #$de                ; (trcrs's x)
+@nack   lda trhid
+        beq @seen
+        sta trhrd
+        lda trlo
+        and trhlo
+        clc
+        adc trhval
+        jmp @ret
+@seen   lda trlo
         cpx #$d0
         bne @s
         cmp #$11
@@ -652,6 +684,20 @@ trrdio  php
         eor #$ff
 @ret    plp
         rts
+@ack    lda trrun
+        lsr
+        bcc @a2
+        lda trcol
+        cmp #3                  ; (abs)
+        bne @a2
+        txa
+        pha
+        jsr trnote
+        pla
+        tax
+        bne @sh                 ; (always)
+@a2     lda #20
+        jmp trbad2
 
 ; trline: the raster now: trlln, the line, (line0 + (r0 + clk) div 63)
 ; mod 312, and trlc, the cycle in it (y kept; uses a, x, trt, trt2,
@@ -975,8 +1021,26 @@ trharm  txa
         sta trbadv
 @np     lda trrun
         lsr
-        bcc @r2
-        jsr trcurpc             ; into tr_pat, ascending, once
+        bcs trnote
+        lda trlo                ; the second run: still writes there
+        sta trxpc
+        lda trpg
+        sta trxpc+1
+        jsr trintun
+        bcs @r                  ; (one of the tune's own bytes)
+        lda trlftf
+        bne @r
+        lda #14
+        sta trlftf
+        lda trxpc
+        sta trlft
+        lda trxpc+1
+        sta trlft+1
+@r      rts
+
+; trnote  the current instruction's pc (its opcode at trpcl) into tr_pat,
+; ascending, once: one to patch (uses a, x)
+trnote  jsr trcurpc
         lda tr_npat
         asl
         sta trt
@@ -1013,21 +1077,6 @@ trharm  txa
         inc tr_npat
 @r      rts
 @over   sta trhov
-        rts
-@r2     lda trlo                ; the second run: still writes there
-        sta trxpc
-        lda trpg
-        sta trxpc+1
-        jsr trintun
-        bcs @r                  ; (one of the tune's own bytes)
-        lda trlftf
-        bne @r
-        lda #14
-        sta trlftf
-        lda trxpc
-        sta trlft
-        lda trxpc+1
-        sta trlft+1
         rts
 
 ; trcurpc: the current instruction's pc into trxpc (its opcode at trpcl;
@@ -1115,17 +1164,7 @@ trgrd   cpx #2
         rts
 @m      jsr trgea
         jsr trrd
-        ldx trcol
-        cpx #4
-        beq @y
-        cpx #8
-        beq @y
-        cpx #7
-        bne @r
-        ldx trrx
-        byte $2c
-@y      ldx trry
-        cpx trlo                ; crossed when the low byte came out below the index
+        jsr trcrs
         beq @r
         bcc @r
         inc trclk
@@ -1133,6 +1172,20 @@ trgrd   cpx #2
         pha
         jsr trcarry
         pla
+@r      rts
+; trcrs: did the operand's index take it into the next page (mode trcol,
+; trlo)? c set and z clear: it did (uses x)
+trcrs   ldx trcol
+        cpx #4
+        beq @y
+        cpx #8
+        beq @y
+        cpx #7
+        bne @r                  ; (c clear: under 7)
+        ldx trrx
+        byte $2c
+@y      ldx trry
+        cpx trlo                ; the low byte came out below the index
 @r      rts
 ; the modes: 0 (zp,x) 1 zp 2 # 3 abs 4 (zp),y 5 zp,x 6 zp,y 7 abs,x 8 abs,y
 trealo  byte <tre_ix,<tre_zp,<tre_zp,<tre_ab,<tre_iy,<tre_zx,<tre_zy,<tre_ax,<tre_ay
@@ -1424,33 +1477,44 @@ troca   dec trrx                ; dex
 tro88   dec trry                ; dey
         lda trry
         jmp trnz2
-tro9a   lda trrx                ; txs
+tro9a   lda trrx                ; txs: only back up over its own calls (the
+        cmp #trs0-1             ; loader's interrupts come on the stack: they
+        bcs @no                 ; wrote over what it had elsewhere)
+        cmp trrs
+        bcc @no
         sta trrs
         jmp troea
+@no     lda #21
+        jmp trbad1
 tro18   lda #0                  ; clc
         byte $2c
 tro38   lda #1                  ; sec
         sta trrc
         jmp troea
 tro58   lda #0                  ; cli
-        byte $2c
-tro78   lda #4                  ; sei
         sta tri
+        beq troea
+tro78   lda #4                  ; sei: one more to patch (the first run)
+        sta tri
+        sta trisf
+        lda trrun
+        lsr
+        bcc troea
+        sty trpcl
+        jsr trnote
         jmp troea
-trob8   lda #$bf                ; clv
-        byte $2c
-trod8   lda #$f7                ; cld
-        and trrp
+trob8   lda #0                  ; clv
         sta trrp
-        jmp troea
-trof8   lda #8                  ; sed
-        ora trrp
-        sta trrp
-troea   iny                     ; nop (and $1a $3a $5a $7a $da $fa)
+        beq troea
+trdcm                           ; plp, rti: d set
+trof8   lda #19                 ; sed: the loader's interrupt adds, and
+        jmp trbad1              ; doesn't clear it
+troea   iny                     ; nop (and $1a $3a $5a $7a $da $fa); cld
         jmp trn2
-tro0c   iny                     ; nop abs (top)
-        iny
-        iny
+tro0c   lda #3                  ; nop abs (top): it reads there all the same
+        sta trcol
+        jsr tre_ab
+        jsr trrd
         jmp trn4
 tro80   iny                     ; nop # (dop)
         iny
@@ -1501,10 +1565,15 @@ trgetp  jsr trpin               ; (c, d and v on the real cpu)
 trsetp  sta trnzh
         sta trrc
         tax
+        and #8                  ; (decimal mode: 19)
+        bne trdcm
+        txa
         and #4
         sta tri
+        ora trisf
+        sta trisf
         txa
-        and #$48
+        and #$40
         sta trrp
         txa
         and #2
@@ -1639,9 +1708,22 @@ tro60   jsr trpull              ; rts
         tay
         jsr trpull
         iny
-        bne trret
+        bne @n
         clc
         adc #1
+@n      cpy #$fe                ; to $fffe, the stack back where it was: the
+        bne trret               ; call's end (a jmp there isn't)
+        cmp #$ff
+        bne trret
+        ldx trrs
+        cpx #trs0
+        bne trret
+        lda trclk               ; (its 6 cycles: c set)
+        adc #5
+        sta trclk
+        bcc @d
+        jsr trcarry
+@d      jmp trdone
 trret   sta trpch               ; (a: the page)
         jsr trmapc
         jmp trn6
@@ -1651,13 +1733,13 @@ tro40   jsr trpull              ; rti
         tay
         jsr trpull
         jmp trret
-tro00   lda #<trdone            ; brk: the call ends (as sim6502's)
-        ldx #>trdone
-        jsr trjmp
-        jmp trn7
-trbad   sty trpcl               ; an opcode it can't run (12)
+tro00   lda #17                 ; brk: a crash, no return (17: a PRG tune with
+        bne trbad1              ; the wrong init or play mostly; sidfile.py's)
+trbad   lda #12                 ; an opcode it can't run (12)
+trbad1  sty trpcl
+trbad2  pha
         jsr trcurpc
-        lda #12
+        pla
         jmp trfail
 
 ; the opcodes with handlers of their own: a bit each, and the handlers
@@ -1670,7 +1752,7 @@ trspw   word tro00,tro08,tro0a,tro0c,tro10,tro18,tro20,tro28
         word tro80,tro85,tro88,tro8a,tro90,tro98,tro99,tro9a
         word tro9d,troa2,troa5,troa8,troa9,troaa,troad,trob0
         word trob8,trob9,troba,trobd,troc8,troc9,troca,trod0
-        word trod8,troe8,trof0,trof8
+        word troea,troe8,trof0,trof8
 
 ; ------------------------------------------------------------
 ; trsetup the emulated machine for a run: memory all zero but the
@@ -1943,27 +2025,21 @@ trpart  sta @s+2
         rts
 
 ; ------------------------------------------------------------
-; trfin   the outputs after the first run, then its refusals in
-;         sidstrip's order
+; trlat   CIA 1 timer A's latch as the tune has left it, to trlt0
 ;   uses: a, x, y
 ; ------------------------------------------------------------
-trfin   ldx #tr_ws-tr_err-1     ; the outputs: zero
-        lda #0
-@c      sta tr_err,x
-        dex
-        bpl @c
-        ldy #2                  ; zero page written ($02-$ff): a bit each
-@z      tya
-        lsr
-        lsr
-        lsr
-        tax
-        lda trzpw,y
-        cmp #1                  ; (c: written)
-        ror tr_zp,x
-        iny
-        bne @z
-        lda trmax               ; the longest play call, +6 for the jsr
+trlat   ldx #$dc
+        lda #4
+        sta trlo
+        jsr trrdm
+        sta trlt0
+        inc trlo
+        jsr trrdm
+        sta trlt0+1
+        rts
+
+; trfin1: a run's longest call, and what either is refused for (tr_err)
+trfin1  lda trmax               ; the longest play call, +6 for the jsr
         clc
         adc #6
         sta tr_cyc
@@ -1972,23 +2048,15 @@ trfin   ldx #tr_ws-tr_err-1     ; the outputs: zero
         sta tr_cyc+1
         lda trmax+2
         adc #0
-        beq @lat
+        beq @o
         lda #$ff
         sta tr_cyc
         sta tr_cyc+1
-@lat    ldx #$dc                ; CIA 1 timer A's latch
-        lda #4
-        sta trlo
-        jsr trrdm
-        sta tr_latch
-        inc trlo
-        jsr trrdm
-        sta tr_latch+1
-        jsr trrun0              ; the run's own refusal (10-13)
-        bne trref
-        ldx trxo                ; 1: code outside it (the ROMs)
-        ldy trxo+1
+@o      ldx trxo                ; 1: code outside it (the ROMs: before how
+        ldy trxo+1              ; that ended, in a brk there mostly)
         lda trxof
+        bne trref
+        jsr trrun0              ; the run's own refusal (10-13, 17, 19-21)
         bne trref
         lda trbadv              ; 2: banks I/O out
         beq @n3
@@ -2012,39 +2080,134 @@ trfin   ldx #tr_ws-tr_err-1     ; the outputs: zero
         lda #5
         cpx #0
         bne trref
-        jsr trpats              ; 7, 8: the stores to patch
-        bne trref0
-        lda trhov               ; 13: too many
-        bne @n13
-        jsr trwsout             ; the workspace (13: too many runs)
-        bne @n13
         rts
-@n13    lda #13
-        bne trref0
 @n4r    lda #4
+        bne trref
 ; trref: refused a, the address y/x
 trref   stx tr_erra
         sty tr_erra+1
 trref0  sta tr_err
         rts
 
-; trfin2: tstrip's second run: its own refusal, still writes what the
-; loader can't allow (14), plays differently (15)
-trfin2  jsr trrun0              ; its own refusal
-        bne trref
+; ------------------------------------------------------------
+; trfin   the outputs after the first run, then its refusals in
+;         sidstrip's order
+;   uses: a, x, y
+; ------------------------------------------------------------
+trfin   ldx #tr_ws-tr_err-1     ; the outputs: zero
+        lda #0
+@c      sta tr_err,x
+        dex
+        bpl @c
+        lda trlt0               ; CIA 1 timer A's latch: init's, or if that
+        ora trlt0+1             ; is 0 as the last call left it
+        bne @li
+        jsr trlat
+@li     lda trlt0
+        sta tr_latch
+        lda trlt0+1
+        sta tr_latch+1
+        jsr trfin1              ; what either run is refused for
+        lda tr_err
+        bne @r
+        jsr trpats              ; 7, 8: the stores to patch
+        bne trref0
+        lda trhov               ; 13: too many
+        bne @n13
+        lda tr_npat             ; (some: the second run says the rest)
+        bne @r
+        lda trisf               ; 18: interrupts off, and no sei to patch
+        bne @n18
+        jsr trmem               ; the workspace (13: too many runs)
+        bne @n13
+@r      rts
+@n18    lda #18
+        byte $2c                ; (bit: z is its, no bne after it)
+@n13    lda #13
+        bne trref0
+; trfin2: tstrip's second run, and trhide's calls after it: refused as the
+; first is, still writes what the loader can't allow (14), plays
+; differently (15: not trhide's)
+trfin2  jsr trfin1
+        lda tr_err
+        bne @r
         ldx trlft               ; still writes what the loader can't allow
         ldy trlft+1
         lda trlftf
         bne trref
+        lda trisf               ; interrupts off all the same
+        bne @n18
+        lda trhid               ; (trhide's: nothing to compare)
+        bne @m
         ldx #3                  ; plays differently
 @c      lda trs1,x
         cmp tr1s,x
         bne @n15
         dex
         bpl @c
-        rts
+@m      jsr trmem               ; what it writes, those stores taken out
+        beq @r
+        lda #13
+        byte $2c
+@n18    lda #18
+        byte $2c
 @n15    lda #15
-        bne trref
+        jmp trref0
+@r      rts
+
+; trhide  the last run's tune played on with the I/O hidden, as it is in
+;         the fade-out (fadekit.asm's fsid: what it reads there is the
+;         memory under it, with whatever the program has there): every byte
+;         in turn, the same all over it, then again with the address's low
+;         byte added, a byte a call that reads any; 1,024 calls at most
+;         (sidstrip.py's faded). One that waits for the raster or a timer
+;         never comes back there, and the program never started: 22. What
+;         else it does then counts as in the second run, and is in what it
+;         writes. One that never read the I/O as it played plays the same
+;   uses: a, x, y
+trhide  lda trlook
+        beq @x
+        lda #2                  ; (a store the loader can't allow: 14)
+        sta trrun
+        ldx #0
+        stx trhval
+        stx trhlo
+        stx trhn
+        stx tr_nws
+        lda #4
+        sta trhn+1
+        sta trhid
+@c      lda #0
+        sta trhrd
+        ldx #2
+        jsr trcall
+        bne @no
+        jsr trprog
+        lda #16                 ; run/stop
+        bcs @e
+        lda trhrd
+        beq @n
+        inc trhval
+        bne @n
+        lda trhlo
+        bne @ok
+        dec trhlo
+@n      lda trhn
+        bne @l
+        dec trhn+1
+@l      dec trhn
+        lda trhn
+        ora trhn+1
+        bne @c
+@ok     lda #0
+        beq @e
+@no     cmp #11
+        bne @e
+        lda #22
+@e      sta trerr
+        jmp trfin2
+@x      rts
+
 ; trrun0: a = the run's own refusal, y/x its address
 trrun0  ldx trxpc
         ldy trxpc+1
@@ -2105,6 +2268,22 @@ trorig  lda trxpc
         lda (trptr),y
         rts
 
+; trmem: what the run wrote: zero page (tr_zp) and the workspace runs
+; (trwsout: z clear when there are too many)
+trmem   ldy #0                  ; ($00 and $01: not said)
+        sty tr_zp
+        iny
+        iny
+@z      tya                     ; $02-$ff: a bit each
+        lsr
+        lsr
+        lsr
+        tax
+        lda trzpw,y
+        cmp #1                  ; (c: written)
+        ror tr_zp,x
+        iny
+        bne @z
 ; trwsout: the workspace runs (RAM outside the tune it wrote, $0200-
 ; $cfff and $e000-$ffff: the maps' 1s), byte exact; z clear when more
 ; than 16
@@ -2159,8 +2338,9 @@ trwsout ldx #2
         rts
 
 ; ------------------------------------------------------------
-; trpatch tstrip: each store in tr_pat becomes nop # (and a nop after
-;         it for a 3-byte one) in the tune's bytes
+; trpatch tstrip: each store in tr_pat (and read of $dc0d, $dd0d) becomes nop #
+;         (and a nop after it for a 3-byte one) in the tune's bytes, a sei
+;         a nop
 ;   uses: a, x, y
 ; ------------------------------------------------------------
 trpatch ldx #0
@@ -2173,17 +2353,22 @@ trpatch ldx #0
         lda tr_pat+1,x
         sta trxpc+1
         jsr trorig              ; (y = 0)
-        and #8                  ; abs, abs,x, abs,y: a nop after
-        beq @n
-        ldy #2
+        cmp #$78                ; a sei: a nop
+        bne @s
         lda #$ea
-        sta (trptr),y
-        ldy #0
+        byte $2c
 @n      lda #$80
         sta (trptr),y
         inx
         inx
         bne @l
+@s      and #8                  ; abs, abs,x, abs,y: a nop after
+        beq @n
+        ldy #2
+        lda #$ea
+        sta (trptr),y
+        ldy #0
+        beq @n
 @r      rts
 
 ; ------------------------------------------------------------
@@ -2236,6 +2421,7 @@ trpdef  byte $ab,$ac,$ad,$ae,$af,$b0,$b1,$b2,$b3,$b4,$b5,$b6,$b7,$b8,$b9,$ba
 trrts   rts
 
 ; what it doesn't run (refusal 12): a bit an opcode (sim6502 doesn't, or an
-; illegal one other than lax, sax and the nops)
-trbadb  byte $9c,$88,$9c,$98,$8c,$88,$9c,$98,$9c,$88,$9c,$98,$9c,$88,$9c,$98
+; illegal one other than lax, sax and the nops: of those, not the ten that
+; decode as something else here, $34 $3c $82 $89 $c2 $d4 $dc $e2 $f4 $fc)
+trbadb  byte $8c,$88,$8c,$88,$8c,$88,$9c,$98,$8c,$88,$8c,$88,$8c,$88,$8c,$88
         byte $04,$0a,$0c,$d8,$00,$08,$04,$08,$8c,$88,$9c,$98,$8c,$88,$9c,$98

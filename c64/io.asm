@@ -264,7 +264,8 @@ dstat   ldy #15                 ; a file on this drive already?
         sta cmdopen-13,y
 @rd     ldx t6
         jsr chkin
-        ldx #0
+        bcs @nodev              ; (gone since its channel was opened: CHRIN
+        ldx #0                  ; would wait for the keyboard)
 @r      jsr chrin
         sta dsbuf,x
         inx
@@ -290,7 +291,10 @@ dstat   ldy #15                 ; a file on this drive already?
         bne @no
         clc
         rts
-@nodev  lda t6
+@nodev  ldy t6
+        lda #0
+        sta cmdopen-13,y
+        tya
         jsr close
         ldx #0
 @cp     lda tx_nodev,x

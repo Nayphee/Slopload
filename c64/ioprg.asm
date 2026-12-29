@@ -5,6 +5,47 @@
 ; ------------------------------------------------------------
 
 ; ------------------------------------------------------------
+; an address given after the call (a word: each use shorter than loading
+; its two bytes; back after the word)
+;   pri    the text there printed          uses: a, x, y, p3
+;   sp1    p1 set to it                    uses: a, x, y, p3
+;   slsrc  lcsrc set to it, sldst lcdst    uses: a, x, y, p3
+; ------------------------------------------------------------
+pri     jsr arg
+        jmp print
+sp1     jsr arg
+        stx p1
+        sty p1+1
+        rts
+slsrc   jsr arg
+        stx lcsrc
+        sty lcsrc+1
+        rts
+sldst   jsr arg
+        stx lcdst
+        sty lcdst+1
+        rts
+
+; arg  x/y the word after the caller's own call, the return past it
+arg     tsx                     ; (1, 2: back to the caller; 3, 4: its own)
+        lda $0103,x
+        sta p3
+        clc
+        adc #2
+        sta $0103,x
+        lda $0104,x
+        sta p3+1
+        adc #0
+        sta $0104,x
+        ldy #1
+        lda (p3),y
+        tax
+        iny
+        lda (p3),y
+        tay
+        rts
+
+; ------------------------------------------------------------
 ; the program file: openprg (channel 2 on prgdev, name prgname), its
 ; load address read into paddr; rdbyte one byte (c set at the end, or
 ; at a read error: rderr 1 then; z
@@ -29,17 +70,17 @@ openprg lda #2
         jsr chrin
         sta paddr+1
         jsr readst
-        and #$bf                ; (end of file: a 2-byte file is still one)
-        bne @rd
-        lda #0
-        sta eof
+        tax
+        and #$bf                ; (end of file: a 2-byte file is still one,
+        bne @rd                 ; with nothing after its address)
         sta rderr
+        txa
+        sta eof
         clc
         rts
 @rd     jsr closeprg
-        ldx #<tx_rderr
-        ldy #>tx_rderr
-        jsr print
+        jsr pri
+        word tx_rderr
         sec
         rts
 @bad    jsr closeprg
@@ -78,6 +119,12 @@ closeprg
 ; ------------------------------------------------------------
 ; the .tap file: tapopen (channel 3 on tapdev, "name,p,w"), tapout (its
 ; chkout), taphead (the 20-byte header with the size), tapclose
+;
+; VICE takes a file of a disk image's size for a disk, a .tap too: one
+; whose length 256 divides, or 257 (a sector, and its byte of error
+; info). taphead gives such a tape a short pulse more, before its
+; leader's 27,000, and looks again: two at most (tools/c64model.py,
+; disk_sized and tap_bytes, does the same)
 ; ------------------------------------------------------------
 tapopen ldx tapfnl              ; name,p,w after the typed name
         lda #','
@@ -114,20 +161,27 @@ tapout  ldx #3
         jmp chkout
 
 taphead jsr tapout
-        ldx #0
+        ldy #20                 ; (the bytes to write)
+@t      lda tapn                ; the file's length, l: tapn + 20
+        cmp #256-20
+        beq @p                  ; l's low byte 0: 256 divides it
+        lda tapn+1              ; 257: its middle byte less its high and
+        sbc tapn+2              ; low ones comes to 0 (the carry from the
+        sec                     ; cmp: the 20 went into the middle)
+        sbc tapn
+        cmp #19
+        bne @n
+@p      iny                     ; a pulse more
+        inc tapn
+        bne @t
+        inc tapn+1
+        bne @t
+@n      ldx #0
 @c      lda tx_c64tape,x
         jsr chrout
         inx
-        cpx #16
-        bcc @c
-        lda tapn                ; the size: the pulses (one byte each)
-        jsr chrout
-        lda tapn+1
-        jsr chrout
-        lda tapn+2
-        jsr chrout
-        lda #0
-        jsr chrout
+        dey
+        bne @c
         jmp clrchn
 
 tapclose
@@ -146,3 +200,5 @@ tapfree lda #$ff                ; (the carry kept)
 tx_c64tape
         byte $43,$36,$34,$2d,$54,$41,$50,$45,$2d,$52,$41,$57   ; "C64-TAPE-RAW"
         byte 1,0,0,0
+tapn    byte 0,0,0,0            ; the size: the pulses on the whole tape (one byte each)
+        byte $30,$30            ; (taphead's)

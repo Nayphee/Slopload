@@ -97,9 +97,8 @@ fload   lda #0
         beq @empty
         clc
         rts
-@nodev  ldx #<tx_nodev
-        ldy #>tx_nodev
-        jsr print
+@nodev  jsr pri
+        word tx_nodev
         jsr fclose
         sec
         rts
@@ -108,9 +107,8 @@ fload   lda #0
         sec
         rts
 @rderr  jsr fclose
-        ldx #<tx_rderr
-        ldy #>tx_rderr
-        jsr print
+        jsr pri
+        word tx_rderr
         sec
         rts
 @long   jsr fclose
@@ -118,14 +116,12 @@ fload   lda #0
         lda fmax+1              ; (a module: what fits)
         cmp #>hpmax
         beq @fin
-        ldx #<tx_long
-        ldy #>tx_long
-        jsr print
+        jsr pri
+        word tx_long
         sec
         rts
-@empty  ldx #<tx_empty
-        ldy #>tx_empty
-        jsr print
+@empty  jsr pri
+        word tx_empty
         sec
         rts
 fclose  jsr clrchn
@@ -210,8 +206,9 @@ dirlist stx dsuf
         jsr chrin               ; (its load address)
         jsr chrin
         jsr readst
-        bne @nodev
-        lda #1                  ; (the first line: the disk's name)
+        beq @bq3
+        jmp @nodev
+@bq3    lda #1                  ; (the first line: the disk's name)
         sta t6
 @ln     jsr chrin               ; a line: its link (0: the end)
         sta t0
@@ -264,18 +261,26 @@ dirlist stx dsuf
         bcc @cp
         inc dnum
         jmp @ln
-@end    jsr fclose
-        clc
+@end    jsr readst              ; (its end, or a read error in it?)
+        and #$bf
+        pha
+        jsr fclose
+        pla
+        beq @ok
+        jsr pri
+        word tx_rderr
+        sec
+        rts
+@ok     clc
         rts
 @nodev  jsr fclose
-        ldx #<tx_nodev
-        ldy #>tx_nodev
-        jsr print
+        jsr pri
+        word tx_nodev
         sec
         rts
 dsuf    word 0
-dname   byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-dnlen   byte 0
+dname   = dnames-17             ; (the one being read: beside those listed)
+dnlen   = dname+16
 tx_dollar text "$"
 
 ; dslot  p3: dnames' entry a (17 bytes each)
@@ -412,13 +417,11 @@ pickfile
         jsr dshow
         lda dnum
         beq @nm
-        ldx #<q_fpick
-        ldy #>q_fpick
-        jsr print
+        jsr pri
+        word q_fpick
         jmp @in
-@nm     ldx #<q_fname
-        ldy #>q_fname
-        jsr print
+@nm     jsr pri
+        word q_fname
 @in     lda #16
         jsr readline
         lda inlen

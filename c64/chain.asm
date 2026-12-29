@@ -25,7 +25,7 @@ blhi    = sthit+1               ; a moved second's relocations: 0 after the firs
 blbuf   = $9e00                 ; ... blmax bytes, below $a000 (past the music pool)
 blmax   = 512
                                 ; (chmv: 1 the first goes a VIC bank down, 2 the
-                                ; second; blok: its relocations in the pool, at
+                                ; second, its relocations in the pool, at
                                 ; blst; rnext, rptr, rpart rdbr's: setup.asm's)
 chainon byte 0                  ; ... and a chain on this tape (prepare: the show a module)
 mlate   byte 0                  ; ... the tune starting with its second (opt_late, a chain)
@@ -91,10 +91,8 @@ athen   lda bdev
 @rd     lda #0                  ; (a new second: the old one gone)
         sta bok
         sta chmv
-        sta blok
-        ldx #<tx_reading
-        ldy #>tx_reading
-        jsr print
+        jsr pri
+        word tx_reading
         lda fdev                ; its file
         sta bdev
         ldx #16
@@ -114,8 +112,10 @@ athen   lda bdev
         ldy #>bnlen
         jsr setfn
         jsr ldgame
-        lda #0                  ; (the pool: not the first any more)
-        sta hpool
+        ldx #1                  ; (the first stays chosen, whatever the second)
+        stx gok
+        dex                     ; (the pool: not the first any more)
+        stx hpool
         bcc @rk
         jmp @back
 @rk     jsr gswap               ; the first's back, the second's kept
@@ -138,9 +138,8 @@ athen   lda bdev
         dey
         bpl @h
         inc bok
-        ldx #<tx_then
-        ldy #>tx_then
-        jsr print
+        jsr pri
+        word tx_then
         ldx #0                  ; its parts
 @p      stx t6
         lda bpal,x
@@ -166,14 +165,12 @@ athen   lda bdev
         ldx #<tx_mvi
         ldy #>tx_mvi
 @pm     jsr print
-        ldx #<tx_mv2
-        ldy #>tx_mv2
-        jsr print
+        jsr pri
+        word tx_mv2
 @st     lda stpg                ; (its screen staged)
         beq @x
-        ldx #<tx_stg
-        ldy #>tx_stg
-        jsr print
+        jsr pri
+        word tx_stg
         lda #0
         ldx stto
         jsr prhex4
@@ -193,19 +190,16 @@ tx_bshare text "the two modules share memory, even",13
 ; ------------------------------------------------------------
 chclaim lda chainon
         beq @x
-        lda #<lbcl
-        sta lcsrc
-        lda #>lbcl
-        sta lcsrc+1
-        lda #<lmcl
-        sta lcdst
-        lda #>lmcl
-        sta lcdst+1
+        jsr slsrc
+        word lbcl
+        jsr sldst
+        word lmcl
         jmp lcopy
 @x      rts
 
-; chhead  the second's header: the song, and with a tune the music's
-; fields as the first's (not +15: a picture's background), its share,
+; chhead  the second's header: the song, the music's fields as the first's
+; with a tune, its own with none (a tape before in the session may have
+; put a tune's there; not +15: a picture's background), its share,
 ; its options (+28 bits 1, 3, as the first's would be), the tune playing
 ; on (bit 4) where it keeps that (its +27 bit 4); +26 is liveblk's
 chhead  lda chainon
@@ -217,14 +211,15 @@ chhead  lda chainon
 @s      sta bhdr+13
         lda bshr
         sta bhdr+14
-        lda muse
-        beq @o
         ldx #8                  ; +16 to +24
 @m      lda hdrmus,x
-        sta bhdr+16,x
+        ldy muse
+        bne @t
+        lda bsave+gorig-gnp,x   ; (as its file has them: gparse's)
+@t      sta bhdr+16,x
         dex
         bpl @m
-@o      lda bhdr+28             ; (bit 4 each tape's own: off first, a tape
+        lda bhdr+28             ; (bit 4 each tape's own: off first, a tape
         and #$ef                ; before in the session may have set it)
         sta bhdr+28
         lda bbord
@@ -476,9 +471,8 @@ readb   ldx blk
         rts
 @err    jsr clrchn
         jsr bclose
-        ldx #<tx_short
-        ldy #>tx_short
-        jsr print
+        jsr pri
+        word tx_short
         sec
         rts
 @inc    inc bpos
@@ -486,18 +480,24 @@ readb   ldx blk
         inc bpos+1
 @i      rts
 
-; rdb  a byte from the current input: c set at an error (the end of the
-; file is no error for its last byte)
-rdb     jsr chrin
+; rdb  a byte from the second module's file: c set at an error, or past
+; its end (bopen 2: its last byte read; chrin would give returns from
+; there on, and a file cut short since it was chosen went on the tape)
+rdb     lda bopen
+        lsr a
+        bcc @end
+        jsr chrin
         pha
         jsr readst
-        and #$bf
+        beq @ok
+        cmp #$40                ; (its last byte; anything else an error)
         bne @e
-        pla
+        inc bopen
+@ok     pla
         clc
         rts
 @e      pla
-        sec
+@end    sec
         rts
 
 ; bopenf  the second module's file open on channel 5, at its start
@@ -643,14 +643,10 @@ bclaim  jsr gswap
         jsr gswap
         lda #0
         sta lbcl
-        lda #<lmcl
-        sta lcsrc
-        lda #>lmcl
-        sta lcsrc+1
-        lda #<lbcl
-        sta lcdst
-        lda #>lbcl
-        sta lcdst+1
+        jsr slsrc
+        word lmcl
+        jsr sldst
+        word lbcl
         jmp lcopy
 
 ; chovl  c set if the first's claims (lmcl) and the second's (lbcl) overlap
@@ -767,11 +763,10 @@ rget3   php
 
 ; blmove  the second's relocations, its file read into the pool (brel,
 ; brln), to after the first's file (blst: hpbase + gflen), by way of
-; $a000; blok 1
-blmove  lda #<$a000
-        sta p1
-        lda #>$a000
-        sta p1+1
+; $a000. They stay there for as long as it is the second (only the tune
+; alone is put over the pool that far, and that has no second)
+blmove  jsr sp1
+        word $a000
         lda brel
         sta p2
         lda brel+1
@@ -798,8 +793,6 @@ blmove  lda #<$a000
         sta p2
         lda #>$a000
         sta p2+1
-        lda #1
-        sta blok
 @cp     lda brln
         sta t2
         lda brln+1
@@ -814,19 +807,6 @@ blmove  lda #<$a000
         plp
         clc
         rts
-
-; blread  ... the second's file read into the pool again for them
-;   out:  c set on an error (said)
-blread  lda bdev
-        ldx #<bnlen
-        ldy #>bnlen
-        jsr setfn
-        jsr tohigh
-        bcs @x
-        lda #0
-        sta hpool
-        jmp blmove
-@x      rts
 
 ; rlnew  the second's relocations from its start (its file opened):
 ; rnext the place in its file of the first byte to move ($ffff: none)
@@ -925,14 +905,10 @@ rdbr    jsr rdb
 ; ------------------------------------------------------------
 chstg   lda #0                  ; the second's claims aside, in lban
         sta lban
-        lda #<lbcl
-        sta lcsrc
-        lda #>lbcl
-        sta lcsrc+1
-        lda #<lban
-        sta lcdst
-        lda #>lban
-        sta lcdst+1
+        jsr slsrc
+        word lbcl
+        jsr sldst
+        word lban
         jsr lcopy
         lda #0
         sta lbcl

@@ -859,8 +859,7 @@ rd1000  sta p1
         sta cnt+1
         ldy #0
 @r      jsr readst
-        and #$40
-        bne @end                ; ended before this byte
+        bne @end                ; ended before this byte (or a read error)
         jsr chrin
         sta (p1),y
         inc p1
@@ -912,13 +911,11 @@ rdfont  ldx #<tx_reading
         sta p1+1
         ldx #2                  ; the load address
 @a      jsr readst
-        and #$40
         bne @end
         jsr chrin
         dex
         bne @a
 @r      jsr readst              ; the characters, to 2,048 bytes
-        and #$40
         bne @end
         jsr chrin
         ldy #0
@@ -929,9 +926,18 @@ rdfont  ldx #<tx_reading
 @r1     lda p1+1
         cmp #>fontend
         bcc @r
-@end    jsr clrchn
+@end    jsr readst              ; (its end, or a read error: said, not a font
+        and #$bf                ; with the rest of it blank)
+        pha
+        jsr clrchn
         lda #2
         jsr close
+        pla
+        beq @rok
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        jmp say
+@rok
         lda p1+1                ; 8 bytes at least
         cmp #>fontbuf
         bne @ok

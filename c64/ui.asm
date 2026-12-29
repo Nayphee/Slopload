@@ -87,9 +87,8 @@ anykey  sec                     ; (on a new line, unless at its start)
         beq @p
         lda #13
         jsr chrout
-@p      ldx #<tx_anyk
-        ldy #>tx_anyk
-        jsr print
+@p      jsr pri
+        word tx_anyk
 @k      jsr getin
         beq @k
         rts
@@ -100,9 +99,8 @@ tx_anyk text 155,"press any key",5,0
 ; 11: @ disk) in reverse on its top row, the cursor under it
 ; ------------------------------------------------------------
 ptitle  pha
-        ldx #<tx_ttl
-        ldy #>tx_ttl
-        jsr print
+        jsr pri
+        word tx_ttl
         pla
         cmp #10
         bcs @w
@@ -142,9 +140,8 @@ tx_disk text "@ disk",0
 ; ------------------------------------------------------------
 ; mdraw  the screen cleared, the menu (rows 0-13 or so)
 ; ------------------------------------------------------------
-mdraw   ldx #<tx_head
-        ldy #>tx_head
-        jsr print
+mdraw   jsr pri
+        word tx_head
         jsr prmach              ; the machine, grey, centred on row 1
         jsr centre1
         ldx #3                  ; 1 program
@@ -168,9 +165,8 @@ mdraw   ldx #<tx_head
         lda #29
         jsr room
         bcs @p1
-        ldx #<tx_sys
-        ldy #>tx_sys
-        jsr print
+        jsr pri
+        word tx_sys
         lda opt_start
         ldx opt_start+1
         jsr prhex4
@@ -238,9 +234,8 @@ mdraw   ldx #<tx_head
         lda opt_speed
         cmp #spneg
         bne @sp
-        ldx #<tx_sdef           ; 0: the default
-        ldy #>tx_sdef
-        jsr print
+        jsr pri                 ; 0: the default
+        word tx_sdef
 @sp     lda #7                  ; 7 colours: the palette, its colours
         jsr item0
         ldy opt_pal
@@ -256,23 +251,20 @@ mdraw   ldx #<tx_head
         jsr prfx                ; (its name and value)
         lda opt_cyc             ; (the cycle: lnset keeps it where it goes)
         beq @cy
-        ldx #<tx_pcyc
-        ldy #>tx_pcyc
-        jsr print
+        jsr pri
+        word tx_pcyc
 @cy     lda opt_showl           ; (on through the module or show)
         beq @au
         jsr lined
         bcc @au
-        ldx #<tx_pshow
-        ldy #>tx_pshow
-        jsr print
+        jsr pri
+        word tx_pshow
 @au     lda #9                  ; 9 write to
         jsr item0
         lda opt_out
         bne @tap
-        ldx #<tx_cass
-        ldy #>tx_cass
-        jsr print
+        jsr pri
+        word tx_cass
         jmp @o1
 @tap    lda tapdev
         ldx #<tapfnl
@@ -283,9 +275,8 @@ mdraw   ldx #<tx_head
         lda #28
         jsr room
         bcs @kp
-        ldx #<tx_onego
-        ldy #>tx_onego
-        jsr print
+        jsr pri
+        word tx_onego
 @kp     ldx irow                ; the keys, a row on
         inx
         inx
@@ -515,9 +506,8 @@ aprog   lda prgdev
 @x0     rts
 @d      sta adev
         sta ddev                ; ($ and @ on that drive: disk.asm)
-@nm     ldx #<q_prog
-        ldy #>q_prog
-        jsr print
+@nm     jsr pri
+        word q_prog
         lda #16
         jsr readline
         lda inlen
@@ -568,15 +558,13 @@ aprog   lda prgdev
         sta opt_start+1
         bne askst               ; (never 0: it's past $0801)
 @x      rts
-askst   ldx #<q_start
-        ldy #>q_start
-        jsr print
+askst   jsr pri
+        word q_start
         lda opt_start
         ldx opt_start+1
         jsr prhex4
-        ldx #<tx_ask
-        ldy #>tx_ask
-        jsr print
+        jsr pri
+        word tx_ask
         lda #6
         jsr readline
         lda inlen
@@ -620,9 +608,8 @@ tnprog  ldx prglen
 
 ; 2  the name on tape: any keys, control keys too (what the tape's FOUND
 ; shows: clr, home, colours, reverse...), shown as quote mode shows them
-aname   ldx #<q_tname
-        ldy #>q_tname
-        jsr print
+aname   jsr pri
+        word q_tname
         lda #16
         jsr readname
         lda inlen
@@ -645,9 +632,8 @@ q_tname text "the name after found (16 keys; clr,",13
 
 ; 3  the module: a .lm file (a game, a loading screen, a picture:
 ; PICTURE-LM makes one); 0: none. Another one clears line 4's second
-agame   ldx #<tx_mod0
-        ldy #>tx_mod0
-        jsr print
+agame   jsr pri
+        word tx_mod0
         lda gdev
         ldx #<sfx_lm
         ldy #>sfx_lm
@@ -661,16 +647,17 @@ agame   ldx #<tx_mod0
         sta chmv
         sta opt_gopt
 @x0     rts
-@rd     lda #0                  ; (a new first: no second)
+@rd     lda bok                 ; (a new first: no second, and the options
+        beq @ns                 ; asked for with it gone, whatever comes of
+        lda #0                  ; the reading)
+        sta opt_gopt
+@ns     lda #0
         sta bok
         sta chmv
-        ldx #<tx_reading
-        ldy #>tx_reading
-        jsr print
+        jsr pri
+        word tx_reading
         jsr ldgame
-        bcc @ok
-        rts
-@ok
+        bcs @x0
         lda fdev
         sta gdev
         ldx #16
@@ -680,9 +667,8 @@ agame   ldx #<tx_mod0
         bpl @c
         lda #1
         sta gok
-        ldx #<tx_gok
-        ldy #>tx_gok
-        jsr print
+        jsr pri
+        word tx_gok
         ldx #0                  ; its parts
 @p      stx t6
         lda gpal,x
@@ -709,12 +695,12 @@ asecond lda gok
         ldx #<tx_first
         ldy #>tx_first
         jmp print
-@ok     ldx #<tx_mod0
-        ldy #>tx_mod0
-        jsr print
+@ok     jsr pri
+        word tx_mod0
         jsr athen               ; (chain.asm)
-        lda #1                  ; (the first stays chosen, whatever the second)
-        sta gok
+        lda gok                 ; (the first read again there, and no module
+        bne askopt              ; now: said)
+        rts
 
 ; askopt  the tool's options the module that ends the load keeps (its
 ; +27 bits 2, 5, 3: -wait, -waitgame, -countdown): asked, else off.
@@ -731,21 +717,18 @@ askopt  lda gbord
         lda kbord
         and #$24
         beq @nw
-        ldx #<q_gend
-        ldy #>q_gend
-        jsr print
+        jsr pri
+        word q_gend
         lda kbord
         and #4
         beq @n2
-        ldx #<q_gend2
-        ldy #>q_gend2
-        jsr print
+        jsr pri
+        word q_gend2
 @n2     lda kbord
         and #$20
         beq @n3
-        ldx #<q_gend3
-        ldy #>q_gend3
-        jsr print
+        jsr pri
+        word q_gend3
 @n3     lda #1
         ldx #<q_which
         ldy #>q_which
@@ -791,14 +774,12 @@ askms   lda gok
         lda mok
         cmp #1
         bne @x
-        ldx #<q_late
-        ldy #>q_late
-        jsr print
+        jsr pri
+        word q_late
         lda bok
         beq @n3
-        ldx #<q_late3
-        ldy #>q_late3
-        jsr print
+        jsr pri
+        word q_late3
 @n3     lda opt_mst
         clc
         adc #1
@@ -830,9 +811,8 @@ q_gcnt  text 13,"the number by the module's loading bar:",13,"  1 the percent lo
 tx_reading text "reading it...",13,0
 
 ; 5  the music: a .slm (0: none); a .sid is refused: SID-SLM makes one
-amusic  ldx #<tx_mus0
-        ldy #>tx_mus0
-        jsr print
+amusic  jsr pri
+        word tx_mus0
         lda mdev
         ldx #<sfx_mus
         ldy #>sfx_mus
@@ -843,9 +823,8 @@ amusic  ldx #<tx_mus0
         lda #0
         sta mok
         rts
-@f      ldx #<tx_reading
-        ldy #>tx_reading
-        jsr print
+@f      jsr pri
+        word tx_reading
         jsr ldmus
         bcs @x
         lda fdev
@@ -869,7 +848,7 @@ amusic  ldx #<tx_mus0
         jsr chrout              ; (it fades out at the end, as every module's tune)
         jmp askms
 @x      rts
-@r      jmp prwhyr
+@r                              ; (on into prwhyr)
 ; prwhyr  why the tune was refused, in red, and a new line
 prwhyr  lda #28
         jsr chrout
@@ -884,13 +863,11 @@ tx_mus0 text "a .slm (sid-slm makes one); 0: none",13,0
 ; 6  the speed: -12 (the most margin) to 13 (opt_speed: the speed +
 ; spneg). A minus anywhere makes it below 0 (a space for innum, which
 ; skips them)
-aspeed  ldx #<q_speed
-        ldy #>q_speed
-        jsr print
+aspeed  jsr pri
+        word q_speed
         jsr prspeed             ; [the speed now]
-        ldx #<tx_ask
-        ldy #>tx_ask
-        jsr print
+        jsr pri
+        word tx_ask
         lda #3
         jsr readline
         ldx #0
@@ -946,14 +923,14 @@ aout    lda #1
         ldx #<q_out
         ldy #>q_out
         jsr asknum
-        bcs @xm
+        bcs @xj
         cmp #1
-        bcc @xm
+        bcc @xj
         cmp #3
-        bcs @xm
+        bcs @xj
         sbc #0                  ; (carry clear) 1 -> 0, 2 -> 1
         sta opt_out
-        beq @xm
+        beq @xj
 @td     lda tapdev              ; the .tap file's drive and name
         ldx #<q_tdrive
         ldy #>q_tdrive
@@ -964,21 +941,31 @@ aout    lda #1
         cmp #31
         bcs @td
         sta tapdev
-        ldx #<q_tfile
-        ldy #>q_tfile
-        jsr print
+        jsr pri
+        word q_tfile
         lda #16
         jsr readline
         lda inlen
         bne @tf
         ldx #0                  ; (return: the name on tape's printable
-        ldy #0                  ; characters, at most 12, then .tap)
+        ldy #0                  ; characters a disk's name can have, at
+                                ; most 12, then .tap)
 @t2     cpx tnlen
         bcs @t2e
         lda tname,x
         inx
         cmp #' '
         bcc @t2
+        cmp #34                 ; (" * , : ? are the drive's own)
+        beq @t2
+        cmp #'*'
+        beq @t2
+        cmp #','
+        beq @t2
+        cmp #':'
+        beq @t2
+        cmp #'?'
+        beq @t2
         cmp #$80
         bcc @t2k
         cmp #$a0
@@ -995,7 +982,7 @@ aout    lda #1
         cpx #4
         bcc @t3
         sty tapfnl
-        jmp @xm
+@xj     jmp @xm
 @tf     sta tapfnl
         tax
 @t4     dex
@@ -1007,9 +994,8 @@ aout    lda #1
         beq @x
         lda #0
         sta xmem
-        ldx #<q_xmem
-        ldy #>q_xmem
-        jsr print
+        jsr pri
+        word q_xmem
         jsr askyn
         cmp #'n'
         beq @x
@@ -1075,13 +1061,11 @@ acol    ldx #0                  ; the palettes, two a row: number, colours, name
         sta t2
         cmp #npal-1             ; your own: its colours
         bne @s
-        ldx #<q_own
-        ldy #>q_own
-        jsr print
+        jsr pri
+        word q_own
         jsr prown
-        ldx #<tx_ask
-        ldy #>tx_ask
-        jsr print
+        jsr pri
+        word tx_ask
         lda #36
         jsr readline
         jsr ownin
@@ -1255,9 +1239,8 @@ effsw   cpx #2
         cpx #16
         bcc @c
 @e      jsr pcend
-        ldx #<tx_fxv
-        ldy #>tx_fxv
-        jsr print
+        jsr pri
+        word tx_fxv
         lda opt_fxn
         ldx #0
         jsr prdec16
@@ -1512,9 +1495,8 @@ asknum  sta t5
         lda t5
         ldx #0
         jsr prdec16
-        ldx #<tx_ask
-        ldy #>tx_ask
-        jsr print
+        jsr pri
+        word tx_ask
         lda #3
         jsr readline
         jsr innum
@@ -1529,9 +1511,8 @@ tx_ask  text "]? ",0
 ; prepass  the program read through: paddr, plen, pend (said)
 ;   out:  c set if it can't be read or doesn't fit
 ; ------------------------------------------------------------
-prepass ldx #<tx_reading
-        ldy #>tx_reading
-        jsr print
+prepass jsr pri
+        word tx_reading
         jsr openprg
         bcc @o
         rts
@@ -1548,9 +1529,8 @@ prepass ldx #<tx_reading
 @e      jsr closeprg
         lda rderr               ; a read error: not the program's end
         beq @n
-        ldx #<tx_rderr
-        ldy #>tx_rderr
-        jsr print
+        jsr pri
+        word tx_rderr
         sec
         rts
 @n
@@ -1562,10 +1542,10 @@ prepass ldx #<tx_reading
         adc plen+1
         sta pend+1
         bcs @big
-        lda paddr               ; $0801 on? (the loader has $0000-$07ff)
-        cmp #<$0800
+        lda paddr               ; $0801 on? (the loader has $0000-$07ff, and
+        cmp #<$0801             ; BASIC's start clears $0800)
         lda paddr+1
-        sbc #>$0800
+        sbc #>$0801
         bcc @big
         lda pend                ; to $fff9 (the cpu's vectors are the loader's):
         cmp #<$fffb             ; its end + 1 at most $fffa
@@ -1578,9 +1558,8 @@ prepass ldx #<tx_reading
         clc
         rts
 @big    jsr closeprg
-        ldx #<tx_nofit
-        ldy #>tx_nofit
-        jsr print
+        jsr pri
+        word tx_nofit
         sec
         rts
 tx_nofit text "it must be in $0801-$fff9",13,0

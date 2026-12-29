@@ -747,8 +747,9 @@ mkseq   ldx #2
         sta t2
         lda #>nwant
         sta t3
+        lda #3                  ; the class before (the sync's, first)
+        sta t0
         lda #0
-        sta t0                  ; the class before
         sta t5                  ; classes left in the byte
 @k      lda t5
         bne @k1
@@ -1029,11 +1030,11 @@ symlo = stlh + 100              ; each set's four pulses as half-pulse latches
 symhi = symlo + 80
 whist = symhi + 80              ; the watched pulses' lengths, 8 cycles a bin
 wcols = whist + 256             ; ... and the picture's columns (39)
-bkst = wcols + 40               ; a checked tape's blocks (96 each): 1 good, 2
-bkal = bkst + 96                ; bad, + 4 the loader's own; address, length
-bkah = bkal + 96                ; (as its header has it), flags, number
-bkll = bkah + 96
-bklh = bkll + 96
-bkfl = bklh + 96
-bksq = bkfl + 96
-bssend = bksq + 96
+bkst = wcols + 40               ; a checked tape's blocks (bkmax each): 1 good, 2
+bkal = bkst + bkmax             ; bad, + 4 the loader's own; address, length
+bkah = bkal + bkmax             ; (as its header has it), flags, number
+bkll = bkah + bkmax
+bklh = bkll + bkmax
+bkfl = bklh + bkmax
+bksq = bkfl + bkmax
+bssend = bksq + bkmax

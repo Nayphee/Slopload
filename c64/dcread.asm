@@ -535,13 +535,16 @@ doblk   lda #0
         lda shb+7
         sbc t4
         sta shb+7
-        sei                     ; (unless a new run began meanwhile)
+        lda rstf                ; (unless a new run began meanwhile, or
+        bne @c                  ; begins just now: then taken back, long
+        inc swap1               ; before hpilot looks, 32 pulses on. No sei:
+        inc swap2               ; an edge kept waiting is timed late)
         lda rstf
-        bne @c
-        inc swap1
-        inc swap2
-@c      cli
-        rts
+        beq @c
+        lda #0
+        sta swap1
+        sta swap2
+@c      rts
 
 ; ------------------------------------------------------------
 ; topilot  back to looking for a pilot: what the queue still holds is
@@ -944,18 +947,14 @@ secgo   stx jj
         sta plo
         lda wst+1
         sta phi
-        jsr popw                ; the section's first pulse: its class the
-        jsr logpp               ; marker's first, misread or not; no more
-        ldx mkcls               ; (no pulse before it to pair it with)
-        jsr miss
-        lda #<(seqk+1)
+        lda #<seqk              ; (its first pulse has the sync before it)
         sta rbp
-        lda #>(seqk+1)
+        lda #>seqk
         sta rbp+1
         lda #0
         sta seqi
         sta lastw
-        lda #127
+        lda #128
         sta wc
 
 ; ---- the known pulses, as they come: its class and the pair it makes

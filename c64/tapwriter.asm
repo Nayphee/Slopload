@@ -306,7 +306,17 @@ rdtap   lda #0
         ora tn+1
         ora tn+2
         beq @empty
-        jsr sayit
+        ldx #3                  ; as long as its header says?
+@ln     lda tin,x
+        cmp tsize,x
+        bne @wr
+        dex
+        bpl @ln
+        bmi @say1
+@wr     ldx #<tx_wrong
+        ldy #>tx_wrong
+        jsr print
+@say1   jsr sayit
         lda #1
         sta loaded
         clc
@@ -337,11 +347,13 @@ rdtap   lda #0
         sec
         rts
 
-; rdbody  the pulses, to the header's size or the file's end, through
+; rdbody  the pulses, to the file's end (its header's length may be
+; wrong: as the PC tools read one, and VICE), through
 ; out into the REU: a version 1 long count that fits a byte (under
 ; 2,044 cycles: a -hires tape's every pulse) becomes that byte, rounded
 ; to 8 cycles; a dot every 16 KB read
-;   out:  tn (the REU's bytes), dur; c set if stopped (RUN/STOP)
+;   out:  tn (the REU's bytes), dur, tin the file's; c set if stopped
+;         (RUN/STOP), a read error, or more than the REU holds (said)
 rdbody  lda #0
         ldx #3
 @z      sta tn,x
@@ -354,16 +366,7 @@ rdbody  lda #0
         sta bi
         ldx #2                  ; the file as input throughout (the
         jsr chkin               ; screen stays the output)
-@rd     lda tin                 ; read all the header says?
-        cmp tsize
-        lda tin+1
-        sbc tsize+1
-        lda tin+2
-        sbc tsize+2
-        lda tin+3
-        sbc tsize+3
-        bcs @fin
-        lda eof
+@rd     lda eof
         bne @fin
         jsr chrin
         sta t5
@@ -379,6 +382,9 @@ rdbody  lda #0
         inc tin+1
         bne @1
         inc tin+2
+        lda tin+2               ; (its header said less: no room?)
+        cmp reubanks
+        bcs @big
 @1      lda t5
         jsr conv
         lda tin                 ; every 16 KB: a dot, and RUN/STOP?
@@ -395,15 +401,19 @@ rdbody  lda #0
         jsr close
         ldx #<tx_stopped
         ldy #>tx_stopped
-        jsr print
-        sec
-        rts
+        bne @no
+@big    jsr clrchn
+        lda #2
+        jsr close
+        ldx #<tx_big
+        ldy #>tx_big
+        bne @no
 @rerr   jsr clrchn
         lda #2
         jsr close
         ldx #<tx_rderr
         ldy #>tx_rderr
-        jsr print
+@no     jsr print
         sec
         rts
 @fin    lda bi                  ; the last part page
@@ -1015,6 +1025,7 @@ tx_short text "the file is too short for a .tap",13,0
 tx_notap text "not a .tap file",13,0
 tx_vers text "only .tap versions 0 and 1",13,0
 tx_big  text "too big for the reu",13,0
+tx_wrong text "its header has the length wrong: all of",13,"the file is read",13,0
 tx_empty text "no pulses in it",13,0
 tx_press text 13,"press record and play on tape",13,0
 tx_writing text "writing...",13,0

@@ -293,9 +293,7 @@ bhead   ldx blk
 ; pilot and sync, header, body, bridge or trailer, added to tapn
 bpulses jsr blkpil
         jsr pilotn
-        lda t0
-        ldy t1
-        jsr addn
+        jsr addt
         lda #36                 ; the header: 9 bytes
         ldy #0
         jsr addn
@@ -312,13 +310,7 @@ bpulses jsr blkpil
         lda t2
         sta t0
         lda #0
-        asl t0
-        rol a
-        asl t0
-        rol a
-        tay
-        lda t0
-        jsr addn
+        jsr @b
 @bd     ldx blk
         lda bpf,x
         bne @p2
@@ -337,16 +329,13 @@ bpulses jsr blkpil
         lda np+1
         adc #0
         sta t1
-        lda t0
-        ldy t1
-        jmp addn
-@b      asl t0
+        jmp addt
+@b      asl t0                  ; (t0/a) x 4
         rol a
         asl t0
         rol a
         tay
-        lda t0
-        jmp addn
+        jmp addty
 
 ; ------------------------------------------------------------
 ; freqs  bchk (the data's xor), bkey (each 2-bit position's most common
@@ -878,9 +867,8 @@ choose  ldx blk                 ; nbody = n + 2 (pad, check)
 @k      sta bk,x
         clc
         rts
-@none   ldx #<tx_noset
-        ldy #>tx_noset
-        jsr print
+@none   jsr pri
+        word tx_noset
         sec
         rts
 tx_noset text "no coding fits the module's share",13,0

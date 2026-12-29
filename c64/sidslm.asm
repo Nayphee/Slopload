@@ -122,8 +122,8 @@ mok     byte 0                  ; 1: ready, 2: refused
 mwhy    byte 0                  ; why (a reason number)
 mwhya   word 0                  ; ... and the address in it
 mkind   byte 0
-msong   byte 1                  ; the song chosen (1-)
-msongs  byte 1
+msong   byte 1                  ; the song chosen (1-; 0 is 256)
+msongs  byte 1                  ; how many (0 is 256)
 mload   word 0                  ; where it plays
 mlen    word 0
 minit   word 0
@@ -303,21 +303,19 @@ mdraw   jsr look
         beq @s0
         lda mprg
         bne @s0
-        lda msongs
-        cmp #2
-        bcc @s1
+        ldx msongs              ; (0 is 256)
+        dex
+        beq @s1
         jsr white
 @s1     lda #2
         jsr item0
         lda msong
-        ldx #0
-        jsr prdec16
+        jsr prsong
         ldx #<tx_of
         ldy #>tx_of
         jsr print
         lda msongs
-        ldx #0
-        jsr prdec16
+        jsr prsong
         jmp @l3
 @s0     lda #2
         jsr item0
@@ -780,18 +778,9 @@ prghdr  lda #0
         lda flen+1
         sbc #0
         sta mlen+1
-        lda mload               ; past $ffff: load + length over $10000
-        clc
-        adc mlen
-        sta t0
-        lda mload+1
-        adc mlen+1
+        jsr pastend
         bcc @in
-        bne @past
-        lda t0                  ; (exactly $10000: its last byte $ffff)
-        beq @in
-@past   lda #r_past
-        jmp hrefuse
+        jmp hrpast
 @in     lda #<stage2
         sta mdat
         lda #>stage2
@@ -874,9 +863,9 @@ asong   jsr needtune
         bcs @x
         lda mprg
         bne @p
-        lda msongs
-        cmp #2
-        bcc @one
+        ldx msongs
+        dex
+        beq @one
         jsr asksong
         clc
 @x      rts
@@ -1349,6 +1338,14 @@ name    ldx #<q_out
         jsr wname
         jsr wcreate
         bcc @go
+@ag     ldx #<tx_again2         ; not written (n to a name that is there, the
+        ldy #>tx_again2         ; disk full or gone): its name again, or back.
+        jsr print               ; The trial, hours for a cut, isn't thrown away
+@k      jsr getin
+        beq @k
+        cmp #13
+        beq name
+        sec
         rts
 @go     ldx #3
         jsr chkout
@@ -1437,15 +1434,14 @@ name    ldx #<q_out
         ldy mlen+1
         jsr wrblk
         jsr wclose
-        bcs @x
+        bcs @ag1
         lda mcut                ; cut down: said so (one song, what five
         beq @s                  ; minutes of it use)
         ldx #<tx_cd1
         ldy #>tx_cd1
         jsr print
         lda msong
-        ldx #0
-        jsr prdec16
+        jsr prsong
         ldx #<tx_cd2
         ldy #>tx_cd2
         jsr print
@@ -1464,7 +1460,7 @@ name    ldx #<q_out
 @s      ldx #<tx_slm
         ldy #>tx_slm
         jmp print
-@x      rts
+@ag1    jmp @ag
 slmhd   byte $53,$4c,$4d,$32    ; "SLM2"
 
 ; flags  a = the .slm's flags: 1 not an NTSC tune, 2 NTSC or both, 4 CIA
@@ -1564,8 +1560,9 @@ r_cutlong = 10
 r_cutpage = 11
 r_cutdiff = 12
 r_cutread = 13                  ; (the file read again: not as it was)
-r_trial = 19                    ; + the trial's own (1-16)
-nwhy    = 36
+r_song  = 15                    ; (init's a over $7f: a module's no music)
+r_trial = 19                    ; + the trial's own (1-22)
+nwhy    = 42
 
 ; mrefuse  the tune refused for reason a (mwhya: the address, if any):
 ; said; mok 2, c clear
@@ -1771,8 +1768,7 @@ prcut   ldx #<tx_song
         ldy #>tx_song
         jsr print
         lda msong
-        ldx #0
-        jsr prdec16
+        jsr prsong
         ldx #<tx_cutto
         ldy #>tx_cutto
         jsr print
@@ -2276,18 +2272,18 @@ copyn   ldy #0                  ; t2/t3 bytes from p2 to p1
         jmp @c
 @x      rts
 
-whylo   byte <rsn0,<rsn1,<rsn2,<rsn3,<rsn4,<rsn5,<rsn6,<rsn7,<rsn8,<rsn9,<rsn10,<rsn11,<rsn12,<rsn13,<rsn14,<rsn0
+whylo   byte <rsn0,<rsn1,<rsn2,<rsn3,<rsn4,<rsn5,<rsn6,<rsn7,<rsn8,<rsn9,<rsn10,<rsn11,<rsn12,<rsn13,<rsn14,<rsn15
         byte <rsn0,<rsn0,<rsn0,<rsn0
         byte <rst1,<rst2,<rst3,<rst4,<rst5,<rst6,<rst7,<rst8,<rst9,<rst10,<rst11,<rst12,<rst13,<rst14,<rst15
-        byte <rst16
-whyhi   byte >rsn0,>rsn1,>rsn2,>rsn3,>rsn4,>rsn5,>rsn6,>rsn7,>rsn8,>rsn9,>rsn10,>rsn11,>rsn12,>rsn13,>rsn14,>rsn0
+        byte <rst16,<rst17,<rst18,<rst19,<rst20,<rst21,<rst22
+whyhi   byte >rsn0,>rsn1,>rsn2,>rsn3,>rsn4,>rsn5,>rsn6,>rsn7,>rsn8,>rsn9,>rsn10,>rsn11,>rsn12,>rsn13,>rsn14,>rsn15
         byte >rsn0,>rsn0,>rsn0,>rsn0
         byte >rst1,>rst2,>rst3,>rst4,>rst5,>rst6,>rst7,>rst8,>rst9,>rst10,>rst11,>rst12,>rst13,>rst14,>rst15
-        byte >rst16
+        byte >rst16,>rst17,>rst18,>rst19,>rst20,>rst21,>rst22
 whyadr  byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
         byte 0,0,0,0
         byte 1,0,1,1,1,1,1,1,1,0,0,1,0,0,0
-        byte 0
+        byte 0,1,0,1,1,1,0
 rsn0      text "?",0
 rsn1      text "not a .sid",0
 rsn2      text "rsid: takes interrupts",0
@@ -2298,7 +2294,7 @@ rsn6      text "too short for a tune",0
 rsn14     text "runs past $ffff",0
 rsn7      text "over 8 calls a frame",0
 rsn8      text "plays too slowly",0
-rst1      text "calls the rom",0
+rst1      text "runs code outside it (rom?)",0
 rst2      text "switches i/o out",0
 rst3      text "writes a second sid",0
 rst4      text "loader's zero page",0
@@ -2311,14 +2307,21 @@ rst10     text "init never returns",0
 rst11     text "play never returns",0
 rst12     text "unsupported opcode",0
 rst13     text "too big to try",0
-rst14     text "writes i/o once patched",0
+rst14     text "writes i/o or the loader's",0
 rst15     text "plays differently patched",0
 rst16     text "stopped (run/stop)",0
+rst17     text "crashes: a brk",0
+rst18     text "turns interrupts off",0
+rst19     text "uses decimal mode",0
+rst20     text "reads $dc0d or $dd0d",0
+rst21     text "moves the stack pointer",0
+rst22     text "waits for the raster",0
 rsn9      text "too big to cut on a c64",0
 rsn10     text "cut, still over 4096 bytes",0
 rsn11     text "can't be cut (its first page)",0
 rsn12     text "plays differently cut",0
 rsn13     text "can't read the file again",0
+rsn15     text "past song 128 (init's a $7f)",0
 
 ; ---- texts ----
         incasm "slmgen.asm"     ; (tx_head and prtpal, prtnt: tools/c64build.py)
@@ -2385,6 +2388,7 @@ tx_cutb text " bytes (",0
 tx_cutof text " of ",0
 tx_cutp text " pages)",13,0
 q_out   text 13,"the .slm's name [",0
+tx_again2 text "not written. return: its name again;",13,"another key: the menu",13,0
 tx_cd1  text 13,"note: cut down, song ",0
 tx_cd2  text " only",13,"(",0
 tx_cd3  text " of the tune's ",0

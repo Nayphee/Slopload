@@ -45,6 +45,11 @@
 540 for n=n to 65535:get#2,x$:if st=0 then next
 550 m$="it can't be read to its end":if st<>64 then 1130
 560 close 2:close 3:close 14:close 15:pn(k)=n+1:if rl then g%(ng)=0:ng=ng+1
+562 m$="it can't load there":if a=0 or a+n>65535 then 1130
+564 if k=0 then 570
+566 for i=0 to k-1:m$="in the same memory as "+f$(i)
+568 if a+n>=pa(i) and a<pa(i)+pn(i) then 1130
+569 next
 570 next k:if rl=0 then 670
 580 rem its claim (+10) must move with it
 590 c=ha(10)+256*ha(11):if c=0 then c=65536
@@ -90,8 +95,8 @@
 990 close 1:close 15:goto 910
 1000 rem a byte that differs a bank lower: a relocation (it must be $40 less)
 1010 x=asc(x$+z$):y=asc(y$+z$)
-1020 if a>=49152 and ((x-y)and 255)=64 and ng<990 then 1070
-1030 v=a+n:gosub 1110:e$=e$+", at $"+hx$+":":m$="over 990 relocations"
+1020 if a>=49152 and ((x-y)and 255)=64 and ng+(n-p)/254<990 then 1070
+1030 v=a+n:gosub 1110:e$=e$+", at $"+hx$+":":m$="too many relocations"
 1040 if ((x-y)and 255)<>64 then m$="not $40 less (an address not from mb)"
 1050 if a<49152 then m$="it stays, but differs a bank lower"
 1060 goto 1130

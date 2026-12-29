@@ -110,6 +110,7 @@ dur     byte 0,0,0,0            ; its cycles
 npul    byte 0,0,0              ; its pulses
 hdr     byte $43,$36,$34,$2d,$54,$41,$50,$45,$2d,$52,$41,$57,1,0,0,0   ; "C64-TAPE-RAW", version 1
 hsize   byte 0,0,0,0            ; ... and its bytes
+        byte $30,$30            ; (pulses more: writing a tape of a disk image's size)
 
 ; ------------------------------------------------------------
 ; main
@@ -281,9 +282,12 @@ capture sei
         dey
 @f2     stx pl
         sty ph
-        lda $dd0d
+        lda $dd0d               ; (turned as this edge was read? just after it,
+        and #1                  ; the clock near 0: the first pulse's turn)
+        cpy #$80
+        bcc @f3
         lda #0
-        sta wraps
+@f3     sta wraps
 caploop lda #$10
         ldx #0
 @p      bit $dc0d               ; the cassette's flag: an edge
@@ -351,13 +355,15 @@ caploop lda #$10
         sta pend
         clc
         bcc @pd
-@long   lda #0                  ; a pause: a 0 and its three bytes
-@long3  sta c2
+@long3  ldx pend                ; over a turn: one just after this edge is the
+        stx wraps               ; next pulse's
+        ldx #0
+        stx pend
+        beq @lng
+@long   lda #0                  ; a pause: a 0 and its three bytes (wraps is the
+@lng    sta c2                  ; next pulse's already: @pn's, or 0)
         sty c1
-        lda pend
-        sta wraps
         lda #0
-        sta pend
         jsr put1
         lda c0
         jsr put1
@@ -760,7 +766,9 @@ ask     lda prgdev
         bcc @a
 @len    stx outlen
         jsr wcreate
-        bcs @x
+        bcc @wr
+        rts
+@wr
         ldx #<tx_writing
         ldy #>tx_writing
         jsr print
@@ -770,13 +778,24 @@ ask     lda prgdev
         sta hsize+1
         lda tn+2
         sta hsize+2
-        ldx #3
+        lda #20                 ; (a tape of a disk image's size: a short
+        sta t4                  ; pulse more after it)
+@sz     jsr dsized
+        bcc @hd
+        inc t4
+        inc hsize
+        bne @sz
+        inc hsize+1
+        bne @sz
+        inc hsize+2
+        jmp @sz
+@hd     ldx #3
         jsr chkout
         ldx #0
 @h      lda hdr,x
         jsr chrout
         inx
-        cpx #20
+        cpx t4
         bcc @h
         lda #0                  ; the REU's pages
         sta t4
@@ -818,6 +837,34 @@ ask     lda prgdev
         lda #13
         jsr chrout
 @x      rts
+
+; dsized  could the file (hsize and the header's 20) be a disk image, by
+; its length? VICE takes any file for one that 256 divides, or 257 (a
+; sector, and its byte of error info), and a .tap of that length for a
+; disk (tools/taplib.py, disk_sized)
+;   out:  c set if so
+;   uses: a, x, t0, t1
+dsized  lda hsize
+        clc
+        adc #20
+        sta t0
+        lda hsize+1
+        adc #0
+        sta t1
+        lda hsize+2
+        adc #0
+        ldx t0
+        beq @y                  ; the low byte 0: 256 divides it
+        clc                     ; 257: the low byte and the high one come
+        adc t0                  ; to the middle one, or 257 more
+        eor #$ff
+        adc t1
+        cmp #$ff
+        beq @y
+        clc
+        rts
+@y      sec
+        rts
 
 ; asknum  the question at x/y, its default a in brackets: a number in a,
 ; c set if not one (the default on an empty line)

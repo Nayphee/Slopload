@@ -59,10 +59,10 @@ dirshow lda inlen
         ldy #0
         jsr setlfs
         jsr open
-        bcs @e
+        bcs @e0
         ldx #2
         jsr chkin
-        bcs @e
+        bcs @e0
         jsr chrin               ; (its load address)
         jsr chrin
         lda #0
@@ -82,7 +82,16 @@ dirshow lda inlen
 @c      jsr chrin
         beq @n
         jsr chrout
-        jmp @c
+        jsr readst              ; (the drive gone, or a read error: chrin
+        beq @c                  ; gives returns for ever from here)
+        lda #0
+        sta $d4
+        lda #13
+        jsr chrout
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        jsr print
+@e0     jmp @e
 @n      sta $d4                 ; (a 0: no quote mode)
         lda #13
         jsr chrout

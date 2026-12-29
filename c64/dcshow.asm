@@ -784,6 +784,14 @@ prfix   sta pdec
         dex
         bne @s
 @g      stx t0
+        lda #0                  ; (nothing but noughts: no minus)
+@z      ora dg,x
+        dex
+        bpl @z
+        tax
+        bne @nz
+        stx pneg
+@nz     ldx t0
         inx                     ; the columns it takes
         lda pdec
         beq @w

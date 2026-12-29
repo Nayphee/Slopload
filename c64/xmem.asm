@@ -78,9 +78,8 @@ xput    lda xpos                ; its end, t4-t6: within the limit?
         lda $df00
         and #$20
         beq @adv
-        ldx #<tx_reubad
-        ldy #>tx_reubad
-        jsr print
+        jsr pri
+        word tx_reubad
         lda #1                  ; (z clear)
         sec
         rts

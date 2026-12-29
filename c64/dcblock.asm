@@ -32,7 +32,8 @@ bh_def = 122                    ; (src/abi.asm's h_def, tb_start, cal_start, cal
 btb = 11
 bcal0 = 16
 bcaln = 64
-bkmax = 96                      ; blocks kept
+bkmax = 160                     ; blocks kept (their lines; the counts are of all)
+alslow = 112                    ; an alignment program's quantum is over this (speed -12)
 
 birq    sta ld_sa
         stx ld_sx
@@ -163,8 +164,9 @@ bl_pilot
         bcs bplrst              ; class 1 or 2: noise
         lda ld_cal
         beq bplrst              ; class 3 before the measurement
-        lda #<bl_dib            ; sync: the header follows, 2 bits a
-        sta bmode+1             ; pulse in the (4 + 2k)h pulse set
+        bit $dd0d               ; sync: timer b's flag cleared, for b_head
+        lda #<bl_dib            ; the header follows, 2 bits a pulse in
+        sta bmode+1             ; the (4 + 2k)h pulse set
         lda #>bl_dib
         sta bmode+2
         ldx #2
@@ -219,8 +221,8 @@ b_head  ldx hidx
         jmp birqx
 @full   lda hchk
         beq @ok
-        lda bkn                 ; no header: the tape's first block is the
-        bne @bad                ; loader's own, 4 pages (1,015 bytes more)
+        lda bfst                ; no header: a program's first block is the
+        beq @bad                ; loader's own, 4 pages (1,015 bytes more)
         lda #1                  ; and its check
         sta iscore
         lda hchk
@@ -235,7 +237,10 @@ b_head  ldx hidx
         bne @data               ; (always)
 @bad    inc hdrbad
         jmp bplrst
-@ok     lda hbuf+2
+@ok     lda #2                  ; a gap in it: the loader takes nothing it
+        bit $dd0d               ; says, whatever its check byte
+        bne @bad
+        lda hbuf+2
         sta ld_cnt
         lda hbuf+3
         sta ld_cnt+1
@@ -290,19 +295,57 @@ b_data  eor ld_key
         sta bvec+1
 @x      jmp birqx
 
-; ---- check byte: the block's line ----
-b_check ldx bkn
-        cpx #bkmax
-        bcs @full
+; ---- check byte: the block counted, and its line ----
+; What the verdict needs is counted here, whatever the lines hold (bkmax
+; of them): a tape of more blocks was told it wouldn't load. A program's
+; numbers start at 0, after the loader's own block: one that starts later,
+; or without it, is a tape begun late. An alignment section's program
+; (slopload.py -align: SlopLoad ALIGN, known by its place, its length and
+; the slowest speed) isn't the tape's last: the program comes after it
+; A gap since the header (timer b run out: the tape stopped, or edges
+; lost) is bad whatever the check byte says, as the loader has it
+b_check ldy #1                  ; y: 1 good, 2 bad
         cmp ld_chk
-        beq @good
+        bne @ng
         lda #2
+        bit $dd0d
+        beq @st
+@ng     iny
+        inc bbad
         bne @st
-@good   lda #1
-@st     ldy iscore              ; (y: not saved, the foreground's loop keeps none)
-        beq @rec
-        ora #4                  ; 5, 6: the loader's own
-@rec    sta bkst,x
+        inc bbad+1
+@st     inc bknt
+        bne @t
+        inc bknt+1
+@t      lda #0
+        sta bfst
+        lda iscore
+        beq @num
+        iny                     ; 5, 6: the loader's own
+        iny
+        iny
+        iny
+        lda #0
+        sta bexp
+        lda #1
+        sta bcor
+        bne @rec
+@num    lda hbuf+6              ; this number less the one expected
+        sec
+        sbc bexp
+        clc
+        adc bmis
+        sta bmis
+        bcc @m
+        inc bmis+1
+@m      ldx hbuf+6
+        inx
+        stx bexp
+@rec    ldx bkn
+        cpx #bkmax
+        bcs @k
+        tya
+        sta bkst,x
         lda hbuf
         sta bkal,x
         lda hbuf+1
@@ -316,11 +359,29 @@ b_check ldx bkn
         lda hbuf+6
         sta bksq,x
         inc bkn
-        lda bkst,x              ; the tape's last block, and good: done
-        cmp #1
-        bne @full
-        lda bkfl,x
+@k      cpy #1                  ; the program's last block, and good: done,
+        bne @full               ; unless it is the alignment's
+        lda hbuf+5
         bpl @full
+        lda baln
+        ora hbuf+6
+        bne @done
+        ldx #3
+@al     lda hbuf,x
+        cmp alhead,x
+        bne @done
+        dex
+        bpl @al
+        lda ld_cal
+        cmp #alslow
+        bcc @done
+        inc baln
+        inc bfst                ; (a program's first block to come again)
+        lda #0
+        sta bcor
+        sta bexp
+        beq @full
+@done   lda #1
         sta bkdone
 @full   lda #0
         sta iscore
@@ -335,11 +396,16 @@ b_check ldx bkn
 ; RUN/STOP
 ; ------------------------------------------------------------
 chktape lda #0
+        ldx #bcntn-1
+@z      sta bcnt,x
+        dex
+        bpl @z
         sta bkn
         sta bkdone
         sta iscore
         sta hdrbad
         sta quiet
+        inc bfst
         sei
         lda #$7f
         sta $dc0d
@@ -466,60 +532,41 @@ bdone   lda #4                  ; (tests stop here)
         sec
         rts
 
-; bsum  how many blocks, how many bad, which went missing (a block's
-; number one more than the one before; the loader's own has none)
-bsum    lda #0
-        sta t4                  ; bad
-        sta t5                  ; missing
-        sta t6                  ; a numbered block was seen
-        ldx #0
-@b      lda bkst,x
-        and #3
-        cmp #2
-        bne @g
-        inc t4
-@g      lda bkst,x
-        and #4
-        bne @n
-        lda t6
-        beq @first
-        sec                     ; this number less the one expected
-        lda bksq,x
-        sbc t7
-        clc
-        adc t5
-        sta t5
-@first  lda #1
-        sta t6
-        ldy bksq,x
-        iny
-        sty t7
-@n      inx
-        cpx bkn
-        bne @b
+; bsum  how many blocks, how many bad, which went missing: numbers passed
+; over (from 0), or headers that didn't check if there were more of those;
+; and the loader's own, if it wasn't heard
+bsum    lda bmis+1
+        bne @c
+        lda bmis
+        cmp hdrbad
+        bcs @c
+        lda hdrbad
+        sta bmis
+@c      lda bcor
+        bne @p
+        inc bmis
+        bne @p
+        inc bmis+1
+@p
         ldx #<tx_bs1
         ldy #>tx_bs1
         jsr print
-        lda bkn
-        ldx #0
+        lda bknt
+        ldx bknt+1
         ldy #0
         jsr prw
         ldx #<tx_bs2
         ldy #>tx_bs2
         jsr print
-        lda t4
-        pha
-        ldx #0
+        lda bbad
+        ldx bbad+1
         ldy #0
         jsr prw
         ldx #<tx_bs3
         ldy #>tx_bs3
         jsr print
-        lda t5
-        clc
-        adc hdrbad
-        pha
-        ldx #0
+        lda bmis
+        ldx bmis+1
         ldy #0
         jsr prw
         ldx #<tx_bs4
@@ -532,10 +579,10 @@ bsum    lda #0
         ldx #<tx_no
         ldy #>tx_no
 @e      jsr print
-        pla                     ; the verdict: nothing bad or missing, and
-        sta t0                  ; its end read
-        pla
-        ora t0
+        lda bbad                ; the verdict: nothing bad or missing, and
+        ora bbad+1              ; its end read
+        ora bmis
+        ora bmis+1
         bne @bd
         lda bkdone
         beq @bd
@@ -637,6 +684,17 @@ blist   lda #0
 @end    sec
         rts
 
+; the counts (made 0 as a check starts)
+bcnt
+bknt    word 0                  ; blocks ended
+bbad    word 0                  ; ... bad
+bmis    word 0                  ; numbers passed over
+bexp    byte 0                  ; the next number expected
+bcor    byte 0                  ; the loader's own block was heard
+baln    byte 0                  ; an alignment section's program went before
+bfst    byte 0                  ; a program's first block is still to come
+bcntn   = 10
+
 ; bhex  a as two hexadecimal digits
 bhex    pha
         lsr a
@@ -661,7 +719,8 @@ tx_bs3  text 13,"missing     ",0
 tx_bs4  text 13,"its end     ",0
 tx_yes  text "read",13,13,0
 tx_no   text "not read",13,13,0
-tx_bgood text 5,"every block reads with the screen off.",30,13,0
+tx_bgood text 5,"every block reads with the screen off.",30,13,13
+        text "(this program's: later programs, and",13,"-levels files, on the tape aren't read)",13,0
 tx_bbad text 5,"this tape will not load as it is.",30,13,0
 tx_bkeys text 13,155,"1: every block  other keys: the menu",30,0
 tx_bhead text 155,"block at    bytes coded    ",30,13,0

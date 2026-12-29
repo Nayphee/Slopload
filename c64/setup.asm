@@ -41,14 +41,14 @@ gorig   byte 0,0,0,0,0,0,0,0,0  ; its header's +16 to +24, as read
 
 ; ---- the tune (in the music pool) ----
 mkind   byte 0                  ; 2: a prepared .slm
-msong   byte 1                  ; the song chosen (1-)
-msongs  byte 1
-mload   word 0                  ; where it plays
-morig   word 0                  ; ... as its file has it (pltune starts there)
+morig   word 0                  ; where it plays, as its file has it (pltune
+                                ; starts there); then a .slm's bytes 4 to 51 as
+mload   word 0                  ; they are (ldslm): where it plays,
 mlen    word 0
 minit   word 0
 mplay   word 0
 ma      byte 0                  ; init's a: the song - 1
+mslmf   byte 0                  ; the file's flags (8: it can move)
 mppal   word 0                  ; time between play calls (1/64 lines): PAL
 mpntsc  word 0                  ; ... NTSC
 mcyc    word 0                  ; its longest play call, cycles
@@ -66,21 +66,20 @@ mpool   = mpoolp*256            ; the tune's bytes: mpool + its offset in its pa
 ;   out:  c set if it can't be (said); gok
 ; ------------------------------------------------------------
 ldgame  lda #0
-        sta gok
         sta hpool
         sta gmvd
-        jsr tohigh
-        bcc @r
+        jsr tohigh              ; (not read: the one chosen before stays
+        bcc @r                  ; chosen, to be read again: its disk not in)
         rts
-@r      lda #1
+@r      lda #0
+        sta gok
+        lda #1
         sta hpool
 
 ; gparse  ... the module in the pool (hplen bytes) parsed: its fields
 ; (gmvd 1: moved a VIC bank down, gmove's: its claim to the end $c000)
-gparse  lda #<hpbase            ; the parts: address, length, bytes
-        sta p1
-        lda #>hpbase
-        sta p1+1
+gparse  jsr sp1                 ; the parts: address, length, bytes
+        word hpbase
         lda hplen               ; t4/t5: the file's end in the pool
         sta gflen
         clc
@@ -122,12 +121,23 @@ gparse  lda #<hpbase            ; the parts: address, length, bytes
         sta grel
         lda p1+1
         adc #0
-        ldx flong               ; (not all read: none)
-        beq @rk
-        lda #0
-@rk     sta grel+1
-        jmp @end
+        sta grel+1
+        lda flong
+        bne @nr
+        lda grel                ; as many as it says, to the file's end? (one
+        clc                     ; cut short in them was moved by what the pool
+        adc grln                ; had after it)
+        tax
+        lda grel+1
+        adc grln+1
+        cmp t5
+        bne @bd
+        cpx t4
+        beq @end
 @bd     jmp @bad
+@nr     lda #0                  ; (not all read: none)
+        sta grel+1
+        beq @end
 @pa     ldx gnp
         cpx #4
         bcs @bd
@@ -168,16 +178,12 @@ gparse  lda #<hpbase            ; the parts: address, length, bytes
         bcc @bd
         jmp @p
 @end    lda gnp                 ; the main part: PLG1, 32 bytes or more
-        bne @bq6
-        jmp @bad
-@bq6
+        beq @bd
         lda gplh
         bne @l
         lda gpll
         cmp #32
-        bcs @bq7
-        jmp @bad
-@bq7
+        bcc @bd
 @l      lda gppl
         sta p1
         lda gpph
@@ -187,8 +193,7 @@ gparse  lda #<hpbase            ; the parts: address, length, bytes
         cmp plgmagic,y
         beq @bq8
         jmp @bad
-@bq8
-        dey
+@bq8    dey
         bpl @m
         ldy #4                  ; init, frame, stop
 @e      jsr hget
@@ -288,10 +293,8 @@ prfail  jsr print
         rts
 
 ; tohigh  fdev/fname read into the high pool (from $d000): hplen
-tohigh  lda #<hpbase
-        sta p1
-        lda #>hpbase
-        sta p1+1
+tohigh  jsr sp1
+        word hpbase
         lda #<hpmax
         sta fmax
         lda #>hpmax
@@ -331,6 +334,12 @@ gclaims lda #0
         sta t2
         lda gpah,x
         adc gplh,x
+        sta t3
+        bcs @ff                 ; (to $10000 or past it: 0 on, clear of
+        ora t2                  ; everything. $ffff: on the cpu's vectors)
+        bne @a
+@ff     lda #$ff
+        sta t2
         sta t3
 @a      lda gcmv
         beq @in
@@ -380,10 +389,8 @@ ldmus   lda #0
         sta mtitle,x
         dex
         bpl @z
-        lda #<stage
-        sta p1
-        lda #>stage
-        sta p1+1
+        jsr sp1
+        word stage
         lda #<stagemax
         sta fmax
         lda #>stagemax
@@ -395,42 +402,36 @@ ldmus   lda #0
         lda #r_long
         jmp mrefuse
 @e      rts
-@r      ldx #3                  ; what is it?
-@m      lda stage,x
-        cmp psidmagic,x
-        bne @nps
+@r      ldx #2                  ; what is it?
+@m      lda stage+1,x
+        cmp sidmagic,x
+        bne @nsd
         dex
         bpl @m
-        lda #r_sid              ; a .sid: SID-SLM makes it a .slm
-        jmp mrefuse
-@nps    ldx #3
+        lda stage
+        ldx #r_sid              ; a .sid: SID-SLM makes it a .slm
+        cmp #$50                ; "PSID"
+        beq @no
+        ldx #r_rsid
+        cmp #$52                ; "RSID"
+        beq @no
+@nsd    ldx #2
 @m2     lda stage,x
-        cmp rsidmagic,x
-        bne @nrs
+        cmp slmmagic,x
+        bne @not
         dex
         bpl @m2
-        lda #r_rsid
-        jmp mrefuse
-@nrs    ldx #3
-@m3     lda stage,x
-        cmp slmmagic,x
-        bne @nsl
-        dex
-        bpl @m3
-        jmp ldslm
-@nsl    lda stage+3
+        lda stage+3
+        cmp #$32
+        beq ldslm
+        ldx #r_slm1
         cmp #$31                ; SLM1: before play times were cycles
-        bne @not
-        lda stage
-        cmp #$53
-        bne @not
-        lda #r_slm1
+        beq @no
+@not    ldx #r_notmus
+@no     txa
         jmp mrefuse
-@not    lda #r_notmus
-        jmp mrefuse
-psidmagic byte $50,$53,$49,$44  ; "PSID"
-rsidmagic byte $52,$53,$49,$44  ; "RSID"
-slmmagic byte $53,$4c,$4d,$32   ; "SLM2"
+sidmagic byte $53,$49,$44       ; "SID"
+slmmagic byte $53,$4c,$4d       ; "SLM"
 
 ; mrefuse  the tune refused for reason a (mwhya: the address, if any):
 ; said; mok 2, c clear
@@ -484,56 +485,44 @@ tomusp  lda mload
 ; ------------------------------------------------------------
 ldslm   lda #2
         sta mkind
-        lda stage+4             ; load, length, init, play
-        sta mload
-        sta morig
-        lda stage+5
-        sta mload+1
-        sta morig+1
-        lda stage+6
-        sta mlen
-        lda stage+7
-        sta mlen+1
+        ldx #47                 ; load, length, init, play, the song (a), its
+@h      lda stage+4,x           ; flags, the play times, the longest call, zero
+        sta mload,x             ; page
+        dex
+        bpl @h
         jsr mtoolong
         bcc @l
         clc
         rts
-@l      lda stage+8
-        sta minit
-        lda stage+9
-        sta minit+1
-        lda stage+10
-        sta mplay
-        lda stage+11
-        sta mplay+1
-        lda stage+12            ; the song (a)
-        sta ma
+@l      lda mload
+        sta morig
+        lda mload+1
+        sta morig+1
+        lda ma                  ; (its song past 128: a module's no music)
+        bmi @bad1
+        lda mppal               ; no time between its calls?
+        ora mppal+1
+        beq @bad1
+        lda mpntsc
+        ora mpntsc+1
+        beq @bad1
+        lda mload               ; past $ffff?
         clc
-        adc #1
-        sta msong
-        lda #1
-        sta msongs
-        lda stage+14            ; the play times, the longest call
-        sta mppal
-        lda stage+15
-        sta mppal+1
-        lda stage+16
-        sta mpntsc
-        lda stage+17
-        sta mpntsc+1
-        lda stage+18
-        sta mcyc
-        lda stage+19
-        sta mcyc+1
-        ldx #31                 ; zero page
-@z      lda stage+20,x
-        sta mzp,x
-        dex
-        bpl @z
+        adc mlen
+        tax
+        lda mload+1
+        adc mlen+1
+        bcc @in
+        bne @bad1
+        txa
+        bne @bad1
+@in     ldx #0                  ; its init in it?
+        jsr intune
+        bcs @bad1
         lda stage+52            ; workspace: count, then (from, to) words
         cmp #17
         bcc @bq10
-        jmp @bad
+@bad1   jmp @bad
 @bq10
         sta mnws
         asl a
@@ -544,14 +533,40 @@ ldslm   lda #2
         sta mws-1,x
         dex
         bne @w
-@w0     lda mnws                ; p2: past them
-        asl a
-        asl a
-        clc
-        adc #<(stage+53)
-        sta p2
-        lda #>(stage+53)
+@w0     ldx #2                  ; its play routine: in it too, or in its
+        jsr intune              ; workspace (its init builds it there)
+        bcc @pl
+        lda mplay
+        sta t0
+        ldx mplay+1
+        beq @zp
+        stx t1
+        adc #0                  ; (c set: + 1)
+        sta t2
+        txa
         adc #0
+        sta t3
+        jsr rovlw
+        bcs @pl
+        bcc @bad1
+@zp     lsr a                   ; ... or in the zero page it lists (a bit an
+        lsr a                   ; address)
+        lsr a
+        tax
+        lda t0
+        and #7
+        tay
+        lda mzp,x
+@zb     lsr a
+        dey
+        bpl @zb
+        bcc @bad1
+@pl     lda mnws                ; p2: past them
+        asl a
+        asl a
+        adc #<(stage+53)        ; (c clear: 16 at most)
+        sta p2
+        lda #>(stage+53)        ; (stage's low byte is 0)
         sta p2+1
         ldy #0                  ; relocations: a count, then words
         lda (p2),y
@@ -560,15 +575,11 @@ ldslm   lda #2
         lda (p2),y
         sta mnrel+1
         cmp #2                  ; (512 at most: that or none)
-        bcc @rn
-        lda #0
-        sta mnrel
-        sta mnrel+1
-        beq @rk
-@rn     lda stage+13            ; (flag 8: it can move)
+        bcs @nr
+        lda mslmf               ; (flag 8: it can move)
         and #8
         bne @rk
-        lda #0                  ; (listed but not to be moved)
+@nr     lda #0                  ; (listed but not to be moved)
         sta mnrel
         sta mnrel+1
 @rk     ldy #0                  ; skip the count; copy the words
@@ -583,12 +594,18 @@ ldslm   lda #2
         sta p2
         bcc @r0
         inc p2+1
-@r0     asl t2                  ; (bytes)
+@r0     lda mlen                ; more than the tune has bytes? (32,768 of
+        cmp t2                  ; them are 65,536 bytes: none, as this counts:
+        lda mlen+1              ; a file cut short was taken)
+        sbc t3
+        bcc @bad
+        asl t2                  ; (bytes)
         rol t3
         lda mnrel
         ora mnrel+1
         beq @skip
         jsr mgaps
+        bcc @bad
 @skip   lda p2                  ; past them
         clc
         adc t2
@@ -609,7 +626,24 @@ ldslm   lda #2
         sta p2
         bcc @d
         inc p2+1
-@d      jsr tomusp              ; the bytes
+@d      lda p2                  ; its bytes all there? (a file cut short: what
+        clc                     ; was left in the scratch went on the tape)
+        adc mlen
+        sta t0
+        lda p2+1
+        adc mlen+1
+        sec                     ; (stage's low byte is 0)
+        sbc #>stage
+        sta t1
+        lda flen
+        cmp t0
+        lda flen+1
+        sbc t1
+        bcc @bad
+        lda mlen
+        ora mlen+1
+        beq @bad
+        jsr tomusp              ; the bytes
         lda #1
         sta mok
         clc
@@ -636,9 +670,8 @@ nwhy    = 16
 
 ; prwhy  "refused: " and mwhy's reason (and its address, where it has
 ; one); prwhy2 the reason alone, no new line (the menu's)
-prwhy   ldx #<tx_refused
-        ldy #>tx_refused
-        jsr print
+prwhy   jsr pri
+        word tx_refused
         jsr prwhy2
         lda #13
         jmp chrout
@@ -688,8 +721,11 @@ lldr    byte 2                  ; the loader's: no game there
         word $0000,$0800,$fffa,$ffff
 lbusy   byte 3                  ; ... and i/o: no tune there
         word $0000,$0800,$d000,$e000,$fffa,$ffff
-lbusyws byte 3                  ; a tune's workspace: not these
-        word $0000,$0200,$0400,$0800,$fffa,$ffff
+lbusyws byte 5                  ; a tune's workspace: not these (tunechk:
+        word $0000,$0200        ; to $0259 with a module, its scratch;
+        word $0378,$0400        ; the chain's switch, with one; the loader's
+        word $02f9,$0300        ; exit, stage 1's last bytes)
+        word $0400,$0800,$fffa,$ffff
 ; the lists past the program, after a tune's relocations (lsts, files.asm;
 ; a count, then lo/hi pairs: 4 bytes an entry); bsave (chain.asm) after
 ; the KERNAL header
@@ -706,8 +742,7 @@ lstsend = bhdr+32
 mnws    = lstsend               ; a tune's workspace: runs (lo, hi exclusive): 16
 mws     = mnws+1
 chmv    = mws+64                ; chain.asm's
-blok    = chmv+1
-blst    = blok+1
+blst    = chmv+1
 rnext   = blst+2
 rptr    = rnext+2
 rpart   = rptr+2
@@ -1118,10 +1153,8 @@ slpv    byte $4c,$4c,$4c,$53,$4c,$50,$31
 lmove   byte 2
         word $0000,$0800,$d000,$e000
 
-; rovlw  rovl against the tune's workspace (mws, mnws entries)
-rovlw   lda mnws
-        sta mws-1               ; (a count byte before the list)
-        lda #<(mws-1)
+; rovlw  rovl against the tune's workspace (mws, its count mnws before it)
+rovlw   lda #<(mws-1)
         ldy #>(mws-1)
         jmp rovl
 
@@ -1169,24 +1202,36 @@ mmove   lda mat+1
         clc
         adc t6
         sta minit+1
+        ldx #2                  ; (a play routine its init builds outside
+        jsr intune              ; it stays there)
+        bcs @s
         lda mplay+1
-        clc
         adc t6
         sta mplay+1
-        lda mat
+@s      lda mat
         sta mload
         lda mat+1
         sta mload+1
         rts
 
+; intune  c clear if init (x 0) or play (x 2) is in the tune
+intune  lda minit,x
+        sec
+        sbc mload
+        tay
+        lda minit+1,x
+        sbc mload+1
+        cpy mlen
+        sbc mlen+1
+        rts
+
 ; mgaps  mrel: a prepared tune's relocations (mnrel words at p2, its
 ; offsets in order) as gaps, each from the last (from -1; 255: 254 on,
-; none there), 0 at the end; none (mnrel 0) if they aren't in order
-;   uses: a, x, y, p1, p3, t0, t1, t4, t5 (p2, t2, t3 kept)
-mgaps   lda #<mrel
-        sta p1
-        lda #>mrel
-        sta p1+1
+; none there), 0 at the end; c clear if one is past the tune, or not
+; after the one before it: a damaged file
+;   uses: a, x, y, p1, p3, t0, t1, t4 to t7 (p2, t2, t3 kept)
+mgaps   jsr sp1
+        word mrel
         lda p2
         sta p3
         lda p2+1
@@ -1201,15 +1246,27 @@ mgaps   lda #<mrel
 @r      lda t4
         ora t5
         beq @e
-        ldy #0                  ; this one less that: the gap, less one
+        ldy #0                  ; t6/t7: this one, plus one
         lda (p3),y
-        sec
-        sbc t0
-        tax
+        clc
+        adc #1
+        sta t6
         iny
         lda (p3),y
+        adc #0
+        sta t7
+        lda mlen                ; (in the tune?)
+        cmp t6
+        lda mlen+1
+        sbc t7
+        bcc @no
+        clc                     ; less that: the gap, less one
+        lda t6
+        sbc t0
+        tax
+        lda t7
         sbc t1
-        bcc @no                 ; (before the last: not in order)
+        bcc @no                 ; (the last or before it: not in order)
 @g      bne @big
         cpx #254
         bcc @sm
@@ -1226,14 +1283,9 @@ mgaps   lda #<mrel
 @sm     inx
         txa
         jsr @put
-        ldy #0
-        lda (p3),y
-        clc
-        adc #1
+        lda t6
         sta t0
-        iny
-        lda (p3),y
-        adc #0
+        lda t7
         sta t1
         lda p3
         clc
@@ -1246,11 +1298,10 @@ mgaps   lda #<mrel
         dec t5
 @d2     dec t4
         jmp @r
-@no     lda #0
-        sta mnrel
-        sta mnrel+1
-        rts
 @e      lda #0
+        jsr @put
+        sec
+@no     rts
 @put    ldy #0
         sta (p1),y
         inc p1
@@ -1270,28 +1321,20 @@ sbstart = $fe00-showclaim/256*256 ; the module's highest place to try
 plshow  lda #0
         sta lban
         sta sfound
-        lda #<lbusy             ; the loader, i/o (and the tune)
-        sta lcsrc
-        lda #>lbusy
-        sta lcsrc+1
-        lda #<lban
-        sta lcdst
-        lda #>lban
-        sta lcdst+1
+        jsr slsrc               ; the loader, i/o (and the tune)
+        word lbusy
+        jsr sldst
+        word lban
         jsr lcopy
         lda muse
         beq @nm
-        lda #<lmus
-        sta lcsrc
-        lda #>lmus
-        sta lcsrc+1
+        jsr slsrc
+        word lmus
         jsr lcopy
 @nm     lda plsmc               ; (the music first: clear of the modules
         beq @nc                 ; too, whose parts load while it plays)
-        lda #<lmcl
-        sta lcsrc
-        lda #>lmcl
-        sta lcsrc+1
+        jsr slsrc
+        word lmcl
         jsr lcopy
 @nc     lda #$ff                ; the best so far: none
         sta sbest
@@ -1506,14 +1549,15 @@ c256    sta n24+1
 ; points, jitter, share, whether the screen is on)
 ;   out:  c set if it can't be (said)
 ; ------------------------------------------------------------
-npart   byte 0                  ; the parts (8 at most)
-ptal    byte 0,0,0,0,0,0,0,0
-ptah    byte 0,0,0,0,0,0,0,0
-ptpl    byte 0,0,0,0,0,0,0,0
-ptph    byte 0,0,0,0,0,0,0,0
-ptll    byte 0,0,0,0,0,0,0,0
-ptlh    byte 0,0,0,0,0,0,0,0
-ptio    byte 0,0,0,0,0,0,0,0
+npart   byte 0                  ; the parts (10 at most: the tune, a first that draws
+                                ; in, its 4 parts cut at 4 places, the switch)
+ptal    byte 0,0,0,0,0,0,0,0,0,0
+ptah    byte 0,0,0,0,0,0,0,0,0,0
+ptpl    byte 0,0,0,0,0,0,0,0,0,0
+ptph    byte 0,0,0,0,0,0,0,0,0,0
+ptll    byte 0,0,0,0,0,0,0,0,0,0
+ptlh    byte 0,0,0,0,0,0,0,0,0,0
+ptio    byte 0,0,0,0,0,0,0,0,0,0
 modon   byte 0                  ; a module (the game or the show module)
 mdent   word 0,0,0              ; its init, frame, stop
 mdjit   byte 0,0                ; its jitter (a chain: the second's, then the first's)
@@ -1542,7 +1586,9 @@ prepare lda opt_lines           ; a style: its patch and colours in the
         sta muse
         sta gdraw
         sta dnp
-        lda #$ff                ; (no picture drawn in: plan's)
+        sta mearly              ; (mfirst's: for the tape before, whatever this
+        sta nboot               ; one shows; a tune alone started the last one's
+        lda #$ff                ; player). (No picture drawn in: plan's)
         sta ndraw
         jsr shset               ; what shows: the module, music, or nothing
         bne @s
@@ -1585,9 +1631,8 @@ prepare lda opt_lines           ; a style: its patch and colours in the
 @ng     lda mok             ; 4: the tune alone
         cmp #1
         beq @mu
-@mref   ldx #<tx_mref               ; (and why again: it was said when it
-        ldy #>tx_mref               ; was read, a menu ago)
-        jsr print
+@mref   jsr pri                 ; (and why again: it was said when it
+        word tx_mref            ; was read, a menu ago)
         jsr prwhyr
         ldx #<tx_mref2
         ldy #>tx_mref2
@@ -1626,8 +1671,8 @@ shset   lda #1
 
 ; hpready  the high pool holding the module, for a module (read again
 ; if the show module was put over it), a VIC bank down for a chain that
-; needs it (chmv 1: gmove, hpool 2), and a moved second's relocations
-; after it (chmv 2: blok)
+; needs it (chmv 1: gmove, hpool 2); a moved second's relocations (chmv
+; 2) are after it already, blmove's
 ;   out:  c set on an error (said)
 hpready lda opt_show
         cmp #1
@@ -1641,7 +1686,7 @@ hpready lda opt_show
         inx
 @w      stx hpwant
         cpx hpool
-        beq @bl
+        beq @ok
         lda hpool
         cmp #1
         beq @mv                 ; (read: to move)
@@ -1649,21 +1694,11 @@ hpready lda opt_show
         bcs @x
         lda hpwant
         cmp #2
-        bne @bl
+        bne @ok
 @mv     jsr gmove
         bcs @x
         lda #2
         sta hpool
-@bl     lda bok                 ; a moved second's relocations
-        beq @ok
-        lda chmv
-        cmp #2
-        bne @ok
-        lda blok
-        bne @ok
-        jsr blread              ; (put over: read again, then the first)
-        bcc hpready
-        rts
 @ok     clc
 @x      rts
 
@@ -1690,7 +1725,8 @@ setfn   sta fdev
 
 ; tunechk  what any tune keeps to (c64model.tune_checks): out of the
 ; loader's memory and I/O, its workspace out of the loader's
-;   out:  c set if not (said, mok 2)
+;   out:  c set if not (said; with another module, or none, it may do:
+;         not mrefuse, which has another tune chosen first)
 tunechk lda mload
         sta mat
         lda mload+1
@@ -1713,7 +1749,18 @@ tunechk lda mload
         cmp t3
         beq @w
         bcs @no
-@w      lda #<(mws-1)           ; the workspace
+@w      ldy #0                  ; the workspace: a module's scratch, $0200 to
+        lda opt_show            ; $0258 (MODULES.md), with one
+        lsr a                   ; (1 a module, 4 the tune alone)
+        bcc @ns
+        ldy #$59
+@ns     sty lbusyws+3
+        lda chainon             ; the switch: a chain alone (else to $0300: none)
+        cmp #1
+        lda #3
+        adc #0
+        sta lbusyws+8
+        lda #<(mws-1)
         sta lov1
         lda #>(mws-1)
         sta lov1+1
@@ -1726,9 +1773,7 @@ tunechk lda mload
         clc
         rts
 @no     lda #r_ldmem
-        jsr mrefuse
-        sec
-        rts
+        jmp prnot
 
 ; addpart  part npart: address t0/t1, place p1, length t2/t3, i/o a
 addpart ldx npart
@@ -1929,10 +1974,8 @@ prgame  jsr gclaims             ; lmcl (a chain's second's too)
         sta t0
         lda sbase+1
         sta t1
-        lda #<showbuf
-        sta p1
-        lda #>showbuf
-        sta p1+1
+        jsr sp1
+        word showbuf
         lda #<showlen
         sta t2
         lda #>showlen
@@ -1959,10 +2002,8 @@ prgame  jsr gclaims             ; lmcl (a chain's second's too)
         sta t0
         lda #>chainat
         sta t1
-        lda #<pl_sw
-        sta p1
-        lda #>pl_sw
-        sta p1+1
+        jsr sp1
+        word pl_sw
         lda #<swlen
         sta t2
         lda #>swlen
@@ -1970,10 +2011,8 @@ prgame  jsr gclaims             ; lmcl (a chain's second's too)
         lda #0
         jsr addpart
 @nc     jsr drawn               ; (a picture drawn in: its screen and bitmap)
-        lda #<lmcl              ; the claims: the game's, the tune's
-        sta lcsrc
-        lda #>lmcl
-        sta lcsrc+1
+        jsr slsrc               ; the claims: the game's, the tune's
+        word lmcl
         jsr toclaim
         jsr musclaim
         lda #1                  ; the module: the game
@@ -2019,10 +2058,7 @@ gameplaymax = 3700              ; (c64model.GAME_PLAY_MAX)
 ; built (showtmp, then showbuf), mearly 1, its entry points in stgent,
 ; its share in stgshr. Else mearly 0, and why said
 ; ------------------------------------------------------------
-mfirst  lda #0
-        sta mearly
-        sta nboot
-        lda muse
+mfirst  lda muse                ; (mearly, nboot: 0, prepare's)
         beq @x
         lda opt_mst
         bne @x
@@ -2077,9 +2113,8 @@ mfirst  lda #0
         pha
         tya
         pha
-        ldx #<tx_mf
-        ldy #>tx_mf
-        jsr print
+        jsr pri
+        word tx_mf
         pla
         tay
         pla
@@ -2295,10 +2330,8 @@ drem    word 0                  ; (dpart: what is left of the part,
 dcut    word 0                  ; the way to the next cut)
 
 ; toclaim  the list at lcsrc into lclaim
-toclaim lda #<lclaim
-        sta lcdst
-        lda #>lclaim
-        sta lcdst+1
+toclaim jsr sldst
+        word lclaim
         jmp lcopy
 
 ; musclaim  the tune's ranges (lmus, as it is now) into lclaim
@@ -2310,10 +2343,8 @@ musclaim
         lda mload+1
         sta mat+1
         jsr mlist
-        lda #<lmus
-        sta lcsrc
-        lda #>lmus
-        sta lcsrc+1
+        jsr slsrc
+        word lmus
         jmp toclaim
 @x      rts
 
@@ -2365,10 +2396,8 @@ prshow  lda #<showok
 ; shbuild  the show module at sbase in showtmp, its header for the tune
 ; alone: the song, no picture, the music, bank 3, the share (said in a)
 ;   out:  c set if the tune leaves too little for loading (shshare)
-shbuild lda #<showtmp           ; the module, moved
-        sta p1
-        lda #>showtmp
-        sta p1+1
+shbuild jsr sp1                 ; the module, moved
+        word showtmp
         lda #<pl_show
         sta p2
         lda #>pl_show
@@ -2382,10 +2411,8 @@ shbuild lda #<showtmp           ; the module, moved
         sec
         sbc #>showbase
         sta t6
-        lda #<(showtmp-1)       ; (its relocations: each a gap from the
-        sta p1                  ; last, 0 the end)
-        lda #>(showtmp-1)
-        sta p1+1
+        jsr sp1                 ; (its relocations: each a gap from the
+        word (showtmp-1)        ; last, 0 the end)
         ldx #0
         ldy #0
 @r      lda showrel,x
@@ -2427,10 +2454,8 @@ shpart  lda sbase
         sta t0
         lda sbase+1
         sta t1
-        lda #<showbuf
-        sta p1
-        lda #>showbuf
-        sta p1+1
+        jsr sp1
+        word showbuf
         lda #<showlen
         sta t2
         lda #>showlen
@@ -2469,12 +2494,7 @@ showtmp = $b000                 ; the module made here, then to showbuf (the tun
 
 ; toshow  the module from showtmp to showbuf (the high pool); a game
 ; reaching that far there is read again when it's wanted
-toshow  lda opt_show             ; (not a module's: over a moved second's
-        cmp #1                  ; relocations, perhaps)
-        beq @k
-        lda #0
-        sta blok
-@k      lda hpool
+toshow  lda hpool
         beq @c
         lda hplen+1
         cmp #>(showbuf-hpbase)

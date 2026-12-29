@@ -6,6 +6,7 @@
 ;            mspd, mtitle, mdat); c set if refused (said by mrefuse)
 ;   sidstart msong: the header's start song
 ;   asksong  msong asked, 1 to msongs
+;   prsong   a song's number printed (0: 256)
 ;   ldgo     a tune's fields set (a .sid's by sidhdr, a PRG tune's by
 ;            SID-SLM's prghdr; ma its song): its bytes to the music pool,
 ;            the trial run (trial.asm), its play rate; over 4096 bytes its
@@ -17,7 +18,7 @@
 ; The includer: the variables (mload ... mspd, mcia, mtitle, mok, mcut,
 ; mdat, mcalls, mprg), stage, flen, mpool, npool, trcalls, mrefuse and
 ; the reasons (r_*), mtoolong (over 4096 bytes: mcut, or refused), cutsid
-; (the song cut, then trysid), prgrate, asc2pet, tomusp, asknum, scrat's
+; (the song cut, then trysid), prgrate, asc2pet, tomusp, readline, innum, inbuf, tx_ask, scrat's
 ; screen ($0288), cpu, fast, slow (machine.asm), mul16, divn (math.asm),
 ; trial.asm and sidcut.asm.
 ; ------------------------------------------------------------
@@ -37,25 +38,38 @@ sidhdr  lda #0
 @pl     lda stage+5             ; version 3 and 4: a second, third SID
         cmp #3
         bcc @v
-        lda stage+$7a
-        ora stage+$7b
+        beq @v3
+        lda stage+$7b
+        bne @2s
+@v3     lda stage+$7a
         beq @v
-        lda #r_sids
+@2s     lda #r_sids
         jmp hrefuse
-@v      lda stage+15            ; songs (1 at least)
-        bne @sn
-        lda #1
-@sn     sta msongs
-        lda stage+14
+@v      lda stage+15            ; songs: 1 to 256 (kept as 0), others are a
+        sta msongs              ; damaged file
+        ldx stage+14
         beq @s1
-        lda #255
-        sta msongs
-@s1     lda #1
+        dex
+        bne @far
+        cmp #0                  ; (256: its low byte 0)
+        bne @far
+        beq @s2
+@s1     tax
+        beq @far
+@s2     lda #1
         sta mkind
-        lda stage+6             ; the data: its offset (big-endian): $76
+        lda stage+6             ; the data: its offset (big-endian): $76,
         beq @off                ; or $7c, so a high byte is a damaged file
-        jmp @bad                ; (and past $ffff in the stage)
-@off    lda stage+7
+@far    jmp @bad                ; (and past $ffff in the stage)
+@off    lda #$76                ; (inside the header itself: damaged too; it
+        ldx stage+5             ; is $7c long from version 2 on)
+        cpx #2
+        bcc @hl
+        lda #$7c
+@hl     sta t0
+        lda stage+7
+        cmp t0
+        bcc @far
         clc
         adc #<stage
         sta p2
@@ -111,6 +125,8 @@ sidhdr  lda #0
         bcc @bad
         ora mlen
         beq @bad
+        jsr pastend
+        bcs hrpast
         ldx #0                  ; its name (shown in the menu)
 @nm     lda stage+$16,x
         jsr asc2pet
@@ -134,20 +150,54 @@ sidhdr  lda #0
         clc
         rts
 @bad    lda #r_notmus
+        bne hrefuse
+hrpast  lda #r_past
 hrefuse jsr mrefuse             ; (refused: said; c set)
         sec
         rts
 
-; sidstart  msong: the header's start song (1 if it isn't one)
+; pastend  c set if the tune's bytes run past $ffff: load + length over
+; $10000
+;   uses: a, x
+pastend lda mload
+        clc
+        adc mlen
+        tax
+        lda mload+1
+        adc mlen+1
+        bcc @x
+        bne @x
+        cpx #1                  ; (exactly $10000: its last byte $ffff)
+@x      rts
+
+; sidstart  msong: the header's start song (1 if it isn't one). msong and
+; msongs are a byte: 0 is 256
 sidstart
-        lda stage+17
-        beq @st1
-        cmp msongs
+        lda stage+17            ; (less one: 0 to 255)
+        sec
+        sbc #1
+        tax
+        lda stage+16
+        sbc #0
+        bne @st1
+        lda msongs
+        clc
+        sbc #0
+        sta t0
+        cpx t0
         beq @st
         bcc @st
-@st1    lda #1
-@st     sta msong
+@st1    ldx #0
+@st     inx
+        stx msong
         rts
+
+; prsong  a song's number, or how many (a: 0 is 256)
+prsong  ldx #0
+        cmp #0
+        bne @p
+        inx
+@p      jmp prdec16
 
 ; ------------------------------------------------------------
 ; ldgo  the tune (mload, mlen, minit, mplay, mdat: its bytes in the
@@ -155,7 +205,11 @@ sidstart
 ; its song cut down first (asked: mtoolong). mok 1, or 2 if refused
 ; (said)
 ; ------------------------------------------------------------
-ldgo    lda #0
+ldgo    lda ma                  ; (a module's header has $80 up for no music)
+        bpl @sg
+        lda #r_song
+        jmp mrefuse
+@sg     lda #0
         sta mcut
         jsr mtoolong
         bcc @len
@@ -179,20 +233,40 @@ asksong ldx #<q_song
         ldy #>q_song
         jsr print
         lda msongs
-        ldx #0
-        jsr prdec16
-        lda msong
+        jsr prsong
         ldx #<q_song2
         ldy #>q_song2
-        jsr asknum
-        bcs asksong
-        cmp #1
+        jsr print
+        lda msong
+        jsr prsong
+        ldx #<tx_ask
+        ldy #>tx_ask
+        jsr print
+        lda #3
+        jsr readline
+        jsr innum
+        bcc @n
+        beq @x                  ; (nothing: as it is)
+        lda msongs              ; not 0 to 255: 256, of 256?
+        bne asksong
+        ldx #2
+@c      lda inbuf,x
+        cmp tx_256,x
+        bne asksong
+        dex
+        bpl @c
+        lda #0
+        beq @ok
+@n      cmp #1
         bcc asksong
+        ldx msongs
+        beq @ok
         cmp msongs
         beq @ok
         bcs asksong
 @ok     sta msong
-        rts
+@x      rts
+tx_256  text "256"
 q_song  text "it has songs 1-",0
 q_song2 text ". which one [",0
 

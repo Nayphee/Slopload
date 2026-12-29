@@ -327,6 +327,15 @@ chapter ldx #0                  ; its line in the list
 @e      lda eof
         beq @c
 @fin    jsr clrchn              ; its end: the next chapter is the one offered
+        lda eof                 ; (a read error: said, this one offered again)
+        and #$bf
+        beq @fe
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        jsr print
+        jsr key
+        jmp @out
+@fe
         ldx #<tx_end
         ldy #>tx_end
         jsr print
@@ -379,8 +388,17 @@ rdindex ldx #0
         bne @k
         inc p1+1
 @k      pla
-        bne @eof
-        lda p1+1                ; (room for it)
+        beq @rm
+        and #$bf                ; (a read error: said, no list)
+        beq @eof
+        jsr clrchn
+        jsr fclose
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        jsr print
+        sec
+        rts
+@rm     lda p1+1                ; (room for it)
         cmp #>idxend
         bcc @rd
 @eof    lda #13                 ; (a last line with no return)
@@ -659,6 +677,7 @@ tx_nodev text "no drive ",0
 tx_anyk text 155,"press any key",30,0
 tx_more text 155,"more: a key   ",95,": the list",0
 tx_end  text 155,"its end: a key",0
+tx_rderr text 13,155,"read error: a key",0
 tx_idx  text "notes.idx,s,r"
 tx_sr   text ",s,r"
 

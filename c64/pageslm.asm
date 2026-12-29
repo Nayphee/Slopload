@@ -729,7 +729,13 @@ amod    lda mdev
         bcc @r2
         jmp @not
 @r2
-@end    jsr fclose
+@end    lda feof                ; (a read error isn't its end)
+        and #$82
+        beq @e1
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        jmp @say
+@e1     jsr fclose
         lda mscr
         beq @notx
         lda m_set+3             ; pages already: its code's end can't be told
@@ -955,8 +961,17 @@ apages  lda mok
         bcs @te
         jsr txbyte
         jmp @tr
-@te     jsr txclose
+@te     lda full                ; (a page left out: what came after it is
+        bne @done               ; left out too, not a page of its own)
+        jsr txclose
 @done   jsr fclose
+        lda feof                ; a read error: what is there is kept, and it
+        and #$82                ; is said
+        beq @dn
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        jsr print
+@dn
         ldx #<tx_added
         ldy #>tx_added
         jsr print
