@@ -197,7 +197,9 @@ initend                         ; (scra+1000 at most: lmov; tools/build.py)
 
 *=scra+1016                     ; each screen's last 8 bytes, never shown
 imglo   byte <henimg,<henimg+42,<henimg+84,<henimg+126,<henimg+168
-holdt   byte 150,115            ; a tick held from this line: PAL, NTSC (vb1)
+holdt   byte 205,185            ; a tick held from this line: PAL, NTSC (vb1)
+        byte 160
+flipt = holdt+1                 ; (185,160) a row's step over later: the flip waits
 *=scrb+1016
 imghi   byte >henimg,>henimg+42,>henimg+84,>henimg+126,>henimg+168
 budt    byte budgetl,130        ; lanedraw starts lanes till: PAL, NTSC (the
@@ -228,11 +230,10 @@ frame
         jmp @w1
 @vb     lda #$1b                ; status rows: fine scroll 3
         sta $d011
-        ldx #0
         lda flash
         beq @bg
-        ldx #1
-@bg     stx $d021
+        lda #1
+@bg     sta $d021
         lda flipreq             ; a whole row scrolled: the other buffer
         beq @nf                 ; (its new lane and top row drawn already:
         lda #0                  ; hen.asm's flipwk)
@@ -277,23 +278,30 @@ frame
         sta mntsc
         bne @ct
 @mp     jsr mplay
-@ct     jsr beam                ; late (past line 150, NTSC 115; or past
-        ldx vb1                 ; 251: beam says 255): this tick held, as
+@ct     jsr beam                ; late (past line 205, NTSC 185; or past
+        ldx vb1                 ; 251, as beam says): this tick held, as
         cmp holdt,x             ; NTSC's sixth is, so that the next frame is
         bcs @hold               ; on time (a frame's work can't run into the
                                 ; next one's top: that frame would show with
                                 ; the split's scroll, 8 px off)
-        lda pmode               ; the camera at fine scroll 7 (not in a new
-        bne @n7                 ; world's build: its lanes come by the tick):
-                                ; the other buffer not ready, the tick
-                                ; held for it (its rows get the frame's
-        lda vs                  ; time: a hen redrawn every tick, as when
-        eor #7                  ; she walks, would leave it none and the
-        bne @n7                 ; scroll would stall); bready 2, the
+        bit tlate               ; a train owed from the last tick: drawn
+        bmi @tr                 ; before another
+        cmp budt,x              ; past line 150, NTSC 130 (a tune with a
+        bcc @ok                 ; long play call: every frame), a tick may
+        bit hlate               ; have no time for the hen's block: owed
+        bmi @hen                ; from the last, it has this frame to
+@ok                             ; itself, and the next has a tick again
+        lda vs                  ; the camera at fine scroll 7 (not in a new
+        eor #7                  ; world's build: its lanes come by the tick):
+        ora pmode               ; the other buffer not ready, the tick
+        bne @n7                 ; held for it (its rows get the frame's
+                                ; time: a hen redrawn every tick, as when
+                                ; she walks, would leave it none and the
+                                ; scroll would stall); bready 2, the
         lda bready              ; whole-row step due
         beq @hold
         cmp #2
-        beq @step
+        bcs @step
 @n7     lda ld_state
         lsr a
         bcc @tick               ; pal: every frame
@@ -301,28 +309,47 @@ frame
         bne @tick
         lda st                  ; ntsc: hold every sixth (pal's speed); the
         cmp #st_dead            ; lanes get its time, starting till line 180
-        bcs @hold               ; (71 lines at most: done by the vertical
-        lda #180                ; blank)
+        bcs @hold               ; (a pixel a draw, 63 lines at most: done
+@tr     lsr tlate               ; by the vertical blank)
+        lda #180
         sta budop+1
         jsr lanedraw
         ldx vb1                 ; (then the usual: NTSC's earlier, its
         lda budt,x              ; frame shorter)
         sta budop+1
         bne @hold               ; (ntscc: 6 again)
-@step   dec bready              ; the step in a frame of its own, the tick
+@step   bne @flip               ; the step in a frame of its own, the tick
         jsr camstep             ; held (NTSC: as its sixth): the flip's
-        jsr henpos              ; blank is left for the colour rows
+        inc bready              ; blank is left for the colour rows. Late
+        ldx vb1                 ; now (bready 3: the row is drawn): the
+        jsr beam                ; flip and the hen in the next frame
+        cmp flipt,x
+        bcs @hold
+@flip   dec hsy
+        jsr flipset
+@hen    lsr hlate
+        jsr henpos
 @hold   lda #6                  ; (NTSC: it counts as its sixth: no slower
         sta ntscc               ; than PAL unless short of time)
         bne @held
 @tick   jsr tick
-@held   jsr status
-        jsr bgtail              ; time left: more of the hidden buffer
+@held   jsr beam                ; the status line, while there is time before
+        ldx vb1                 ; the next frame's top, or in a later frame: a
+        cmp statt,x             ; tape error's text, or the whole line, takes
+        bcc @st                 ; up to 80 lines of work
+        lda ld_state
+        and #$c0
+        ora smode
+        bne @ns
+        lda #24                 ; the bar's next cell takes 14: till line 24
+        jsr beamto              ; of that frame (the first NTSC C64s' frame
+        bcs @ns                 ; has the least time: 262 lines of 64 cycles)
+@st     jsr status
+@ns     jsr bgtail              ; time left: more of the hidden buffer
         jmp gk_exit             ; (c set: end, the music faded out first)
 
 d018s   byte d018a,d018b
-henlate byte 250,200            ; the hen's block left for the next tick
-                                ; from this line: PAL, NTSC (t_play)
+statt   byte 251,222            ; the status line's long work before: PAL, NTSC
 
 ; ------------------------------------------------------------
 ; split  the play field's fine scroll (vs + 3), written while the beam is
@@ -417,10 +444,9 @@ tick    inc frm
         dec flash
 @nf     lda st
         cmp #st_build
-        bne @nb
-        jmp t_build
-@nb     lda st                  ; the hen dead, the game over: everything
-        cmp #st_dead            ; stands still
+        beq t_build
+        cmp #st_dead            ; the hen dead, the game over: everything
+                                ; stands still
         bcc @mv
         beq t_dead
         bne t_over
@@ -432,13 +458,12 @@ tick    inc frm
 t_title jsr lanedraw
         lda fpress
         beq @x
-        lda #st_play
-        sta st
+        inc st                  ; (st_play)
         lda #0
         sta tmr
         jsr clrmsg
         jsr hopgo
-@x      jmp henpos
+@x      jmp henif
 
 ; ---- playing ----
 t_play  jsr henmove             ; hop, ride, collide (may die)
@@ -447,18 +472,18 @@ t_play  jsr henmove             ; hop, ride, collide (may die)
         bne @x
         jsr camera              ; (before the lanes: they stop when time runs out)
 @x      jsr lanedraw
-        jsr beam                ; too late for the hen's block (up to 90
+henif   jsr beam                ; too late for the hen's block (up to 90
         ldx vb1                 ; lines with her render): the next tick's,
-        cmp henlate,x           ; a frame behind, as under a lane's redraw
-        bcs beamx               ; (the frame after would be missed)
+        cmp holdt,x             ; a frame behind, as under a lane's redraw
+        ror hlate               ; (the frame after would be missed): bit 7
+        bmi beamx               ; says so (n: the carry)
         jmp henpos
 
 ; ---- dead: a while, everything still ----
 t_dead  lda tmr
         cmp #deadtime
         bcc @x
-        lda #st_over
-        sta st
+        inc st                  ; (st_over)
         lda #0
         sta tmr
         ldx #<tx_over
@@ -469,6 +494,7 @@ t_dead  lda tmr
 ; ---- game over: once loaded, the program starts (gk_done: with -wait,
 ; the end of a game); before, a lockout, then fire plays again ----
 t_over  jsr gk_done
+        jsr best
         lda tmr                 ; (everything still: the hen as she was)
         cmp #lockout
         bcc @x
@@ -477,8 +503,7 @@ t_over  jsr gk_done
         ldy #>tx_again
         jsr setmsg
 @ready  lda fpress
-        beq @x
-        jmp newround
+        bne newround
 @x      rts
 
 ; ---- a new world being drawn in the hidden buffer ----
@@ -491,13 +516,23 @@ t_build lda lgen                ; its lanes, three a tick: 16 in all (the last
         bcs @x
         jsr genlane
         jmp genlane
+@x      rts
 @b      lda cprow
         cmp #lastrow+1
         bcc @x
-        jsr flipset             ; done: show it at the next vblank
-        jsr titlego
-        jmp flipwk
-@x      rts
+        jsr flipset             ; done: show it at the next vblank, all of
+                                ; its colour rows to write: nothing more in
+                                ; this frame (the hen comes with the title's
+                                ; next tick)
+; titlego  the title scene: the hen on the start lane
+titlego lda #st_title           ; (0)
+        sta st
+        sta tmr
+        ldx #<tx_hop
+        ldy #>tx_hop
+        jmp setmsg
+titlei  jsr titlego             ; the first (inidone): the hen there already
+        jmp henpos
 
 ; newround  a new world, drawn in the hidden buffer over the next
 ; few frames (the old one stays still meanwhile)
@@ -508,16 +543,6 @@ newround
         lda #0
         sta nvalid
         rts
-
-; titlego  the title scene: the hen on the start lane
-titlego lda #st_title
-        sta st
-        lda #0
-        sta tmr
-        ldx #<tx_hop
-        ldy #>tx_hop
-        jsr setmsg
-        jmp henpos
 
 ; ---- tables ----
 scrhi   byte >scra,>scrb
@@ -547,7 +572,6 @@ sfxding txa
         pla
         tax
         rts
-sfxdie  lda #3
 sfxgo   ldx mflags
         cpx #2
         beq @x                  ; a sid tune has every voice: no effects
@@ -602,6 +626,19 @@ sfxtick lda sfxtime
         incasm "hen.asm"
         incasm "hengfx.asm"
 
+; ------------------------------------------------------------
+; stop  silence; the core blanks the screen after
+; ------------------------------------------------------------
+stop    lda musicon
+        beq @s
+        jsr mstop
+@s      lda #0
+        sta $d418
+        sta $d404
+        sta $d40b
+        sta $d412
+        rts
+
 ; ---- variables (not in the file: after its last byte) ----
 bss
 ltype = bss                     ; lanes, 16 each
@@ -623,6 +660,9 @@ crowd = $0251                   ; crow of the buffer on show
 sbcell = $0252                  ; the status bar's last filled cell
 vbpick = $0253                  ; lanevb's next lane (picked at the tick)
 vb1     = $0254                 ; 1 on NTSC: drawlane a pixel a call
+tlate   = scrb+1023             ; bit 7: a train's draw owed, no time for it (NTSC)
+hlate   = $0258                 ; bit 7: the hen's block owed, no time for it
+glev    = $0256                 ; lanes made, 96 the most: the difficulty (genlane)
 sfxf    = $0255                 ; the effect's frequency, high byte (the sid's
                                 ; registers can't be read back)
 lmov = scra+1000                ; (the screens' last 24 bytes are never shown)

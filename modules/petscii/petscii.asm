@@ -21,7 +21,7 @@
 ;                         it. Not with a scroller, nor a font of its own
 ; And for a sound, Novaload's screech: voice 1 a sawtooth whose pitch is
 ; each byte as it loads (Novaload stores each byte into $d401 too), here
-; from the loader's running xor of the block's bytes (ld_chk): its new
+; from the loader's running sum of the block's bytes (ld_chk): its new
 ; value against the last one seen is the byte (screech, called from the
 ; waits for a line, many times a byte). It has the SID: a tune isn't
 ; started, and one playing already (the music first's, a chain's) is cut
@@ -192,9 +192,7 @@ init    jsr gk_musinit          ; the header's music (the tool's choice)
         jsr mstop
 @tf     lda #$ff                ; (and musicgo starts none)
         sta hsong
-@tn     lda #$0b
-        sta $d011               ; (screen off: frame turns it on)
-        ldx #$1f                ; zero page $10-$2f clear
+@tn     ldx #$1f                ; zero page $10-$2f clear
         lda #0
 @z      sta $10,x
         dex
@@ -289,8 +287,8 @@ sndinit lda #0
 @x      rts
 
 ; screech  (from the waits) a byte stored since the last look (ld_cnt
-; moved): voice 1's pitch the byte, the block's running xor (ld_chk)
-; against the one seen last (two bytes since: the two xor-ed, as noisy).
+; moved): voice 1's pitch the byte, the block's running check (ld_chk)
+; less the one seen last and 1 (two bytes since: the two summed, as noisy).
 ; Once the program is in, the gate off
 ;   uses: a
 screech bit son
@@ -302,9 +300,11 @@ screech bit son
         beq @x
         sta scnt
         lda ld_chk
-        eor schk
+        clc
+        sbc schk
         sta $d401
-        eor schk
+        sec
+        adc schk
         sta schk
 @x      rts
 @off    lda #$20                ; loaded: the gate off

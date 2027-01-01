@@ -82,8 +82,6 @@ dbg_auto = $8f                  ; debug: non-zero plays by itself
 ; init  once, the screen off: set up, draw, start the music
 ; ------------------------------------------------------------
 init    jsr gk_musinit          ; first: the header is characters 0-3
-        lda #$0b
-        sta $d011               ; (screen off: frame turns it on)
         ldx #$1f                ; zero page $10-$2f clear
         lda #0
 @z      sta $10,x
@@ -246,6 +244,9 @@ playgo  lda #st_play
         sta tmr
         sta scl
         sta sch
+        ldx ballx               ; the last round's ball
+        lda #c_space
+        sta scra+ballrow*40,x
         lda #20
         sta ballx
         lda #1

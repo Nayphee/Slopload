@@ -25,8 +25,6 @@ init    jsr gk_musinit          ; the music's addresses from the header
         bpl @z
         jsr gk_bord             ; (a 0)
         sta $d021
-        lda #$0b
-        sta $d011
         jsr gk_bank             ; vic bank 3 (2 where a tool moved it)
         lda #1
         sta $d022               ; white
@@ -60,11 +58,16 @@ init    jsr gk_musinit          ; the music's addresses from the header
         sta nfront
         lda #0                  ; next: buffer a, a row on (bready 0:
         sta pmode               ; newworld)
+        sta tlate               ; no train's draw owed
         lda ld_state            ; drawlane on NTSC: a pixel a step (a 3 px
         and #1                  ; step can take 97 lines with the loader
         sta vb1                 ; busy; NTSC's frame has 263)
         lda #251                ; the raster latch's line (no interrupt:
         sta $d012               ; split clears it, bgtail reads it)
+        lda #$ff                ; no lane picked for the first vertical blank
+        sta vbpick              ; (lanevb, before any tick; its memory isn't
+                                ; loaded: a module before this one had it)
+        sta hlate               ; the hen's block: owed, as good as any
         ldx crow
         stx crowd
         inx

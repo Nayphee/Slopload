@@ -150,8 +150,6 @@ dbg_auto = $8f                  ; debug: 1 plays until the program is in, 2 neve
 ; init  once, the screen off: set up, draw, start the music
 ; ------------------------------------------------------------
 init    jsr gk_musinit          ; first: the header is characters 0-3
-        lda #$0b
-        sta $d011               ; (screen off: frame turns it on)
         ldx #$5f                ; zero page $10-$6f clear
         lda #0
 @z      sta $10,x
@@ -191,8 +189,6 @@ init    jsr gk_musinit          ; first: the header is characters 0-3
         lda #(maxx+1)/2
         sta shipx
         jsr vbwork              ; (the sprite where it goes, before it shows)
-        lda #1
-        sta $d015
         jsr gk_keep             ; (a tune playing on keeps time while this
         jsr drawall             ; draws: at least once a frame, gk_keep)
         jsr gk_keep
@@ -257,6 +253,8 @@ frame
         bcc @w
 @vb     lda #$1b                ; screen on, 25 rows
         sta $d011
+        lda #1                  ; and the sprite with it
+        sta $d015
         jsr vbwork
         lda ld_state
         lsr a
@@ -683,8 +681,12 @@ addpoint
         cmp #10
         bcc @lv
         lda sch
-        adc #5
-        sta sch
+        adc #5                  ; (carry set: + 6)
+        cmp #$a0
+        bcc @hi
+        lda #$99                ; 9999 the most
+        sta scl
+@hi     sta sch
 @lv     dec lvcnt
         bne @p
         lda #perlevel
@@ -1176,7 +1178,8 @@ drawall ldx #0                  ; rows 0-1 and 24: blank, white
         rts
 
 ; drawhud  the score, level and best on row 0
-drawhud lda sch
+drawhud jsr below
+        lda sch
         ldx #7
         jsr bcd2
         lda scl
@@ -1223,6 +1226,16 @@ twodig  ldx #c_digit0
         adc #c_digit0
         tay
         rts
+
+; below  the beam below the message row (line 67 on), so that no frame has
+;        rows 0-1 half written: a late tick could be there (NTSC)
+;   uses: a
+below   bit $d011
+        bmi @x
+        lda $d012
+        cmp #67
+        bcc below
+@x      rts
 
 ; ------------------------------------------------------------
 ; message  text x/y (length first) centred on the message row, colour a
@@ -1272,6 +1285,7 @@ tcol    byte 1
 clrmsg  lda #msgrow
 clrmsgr cmp #msgrow             ; only the message row is cleared first
         bne @x
+        jsr below
         ldy #39
         lda #c_space
 @c      sta scra+msgrow*40,y

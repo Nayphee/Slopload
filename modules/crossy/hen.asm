@@ -129,9 +129,9 @@ ride    lda hl
         jsr overlap
         bcs @x
         lda #1                  ; in the water
-        jmp die
+        bne @die                ; (always)
 @swept  lda #2
-        jmp die
+@die    jmp die
 @x      rts
 
 ; overlap  lane x: c set if an object, as drawn, covers px tmp4 + (0 to
@@ -165,11 +165,10 @@ overlapw
         sec
         sbc tmp                 ; (right edge - x0) mod 256
         cmp tmp2
-        bcc @yes
-        jmp @o
-@no     clc
+        bcs @o
+        sec
         rts
-@yes    sec
+@no     clc
         rts
 
 ; crash  cars or a train where she is
@@ -202,7 +201,7 @@ crash   lda hl
         sbc tmp3                ; hi >= her first?
         bmi @x
         lda #3
-        jmp die
+        bne die                 ; (always)
 @road   lda hx                  ; cars: px hx+1 to hx+7
         clc
         adc #1
@@ -212,7 +211,7 @@ crash   lda hl
         jsr overlapw
         bcc @x
         lda #0
-        jmp die
+        beq die                 ; (always)
 @x      rts
 
 ; die  a = how (0 car, 1 river, 2 swept away, 3 train)
@@ -236,20 +235,21 @@ die     ldx dbg_auto            ; (debug: 2 plays without dying; swept
         sta hfrm
         lda #3
         sta flash
-        jsr sfxdie
+        jsr sfxgo               ; (a: 3, sfxdie's)
         ldx death
         lda deathlo,x
         ldy deathhi,x
         tax
-        jsr setmsg
-        lda sch                 ; best score
-        cmp besth
-        bcc @x
-        bne @new
+        jmp setmsg
+
+; best  a new best score, shown at GAME OVER, where nothing else moves
+; (the tick of the crash may be a long one)
+best    lda bestl
+        cmp scl
+        lda besth
+        sbc sch
+        bcs @x
         lda scl
-        cmp bestl
-        bcc @x
-@new    lda scl
         sta bestl
         lda sch
         sta besth
@@ -257,16 +257,13 @@ die     ldx dbg_auto            ; (debug: 2 plays without dying; swept
 @x      rts
 
 ; ------------------------------------------------------------
-; camstep  the camera's whole-row step: the other buffer from the next
-;          vblank (flipset), with its new lane and its top row (flipwk)
+; camstep  the camera's whole-row step, but for the flip (flipset, once
+;          there is time for the hen too: crossy.asm's @step): a row on
+;          (crowx has it already), with its new lane and top row (flipwk)
 ; flipwk   the other buffer's new lane and top row (crowx: its crow)
 ;   uses: everything
 ; ------------------------------------------------------------
 camstep inc crow
-        lda crow
-        sta crowx
-        dec hsy
-        jsr flipset
 flipwk  jsr lanegen
         lda #5
         jmp regenrow
@@ -373,8 +370,7 @@ henpos  lda st
         bcc @k                  ; this buffer; what is under it is in
         cmp #hen1+9             ; bsave
         bcs @k
-        lda nrow
-        clc
+        lda nrow                ; (c clear)
         adc celly3,x
         sec
         sbc brow
@@ -456,7 +452,7 @@ show    lda nvalid
         bpl @c
         lda #0
         sta nvalid
-        jmp place
+        beq place               ; (always)
 @x      rts
 
 ; place  her characters into the buffer on show

@@ -227,8 +227,6 @@ mainpart
 ; init  once, the screen off: set up, draw, start the music
 ; ------------------------------------------------------------
 init    jsr gk_musinit          ; first: the header is characters 0-3
-        lda #$0b
-        sta $d011               ; (screen off: frame turns it on)
         ldx #$5f                ; zero page $10-$6f clear
         lda #0
 @z      sta $10,x
@@ -824,6 +822,7 @@ setwind lda wind
         sta ospd+1
         lda cloudw,x
         sta ospd+4
+        jsr below
         ldx wind
         lda wa0,x
         sta scra+18
@@ -1659,7 +1658,8 @@ drawall ldy #2
         rts
 
 ; drawhud  the score, the men and the best on row 0
-drawhud lda sch
+drawhud jsr below
+        lda sch
         ldx #6
         jsr bcd2
         lda scl
@@ -1723,6 +1723,16 @@ addpoint
         sta scl
 @x      rts
 
+; below  the beam below the message row (line 67 on), so that no frame has
+;        rows 0-1 half written: a late tick could be there (NTSC)
+;   uses: a
+below   bit $d011
+        bmi @x
+        lda $d012
+        cmp #67
+        bcc below
+@x      rts
+
 ; ------------------------------------------------------------
 ; message  text x/y (length first) centred on the message row, colour a
 ; ctext    text x/y centred on row a, in colour txc (hi-res: 0-7)
@@ -1771,6 +1781,7 @@ txc     byte 1
 clrmsg  lda #msgrow
 clrmsgr cmp #msgrow             ; only the message row is cleared first
         bne @x
+        jsr below
         ldy #39
         lda #c_space
 @c      sta scra+msgrow*40,y

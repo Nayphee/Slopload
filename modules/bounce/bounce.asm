@@ -32,7 +32,7 @@
 ; sprites' cells at run time), the screen $e400 (the character set's
 ; other half, never read as glyphs), code from $e800, the map in the
 ; page after it (run time, not on the tape). $0200-$0253: two rows'
-; colours. Zero page $10-$63.
+; colours. Zero page $10-$65.
 ; ------------------------------------------------------------
         incasm "abi.asm"
 
@@ -258,8 +258,6 @@ mainpart
 ; init  once, the screen off: set up, draw, start the music
 ; ------------------------------------------------------------
 init    jsr gk_musinit          ; first: the header is characters 0-3
-        lda #$0b
-        sta $d011               ; (screen off: frame turns it on)
         ldx #$5f                ; zero page $10-$6f clear
         lda #0
 @z      sta $10,x

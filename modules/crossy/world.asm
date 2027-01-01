@@ -32,6 +32,7 @@ newworld
         lda #0
         sta cfrac
         sta lgen
+        sta glev
         sta bready
         sta scl
         sta sch
@@ -67,15 +68,15 @@ genlane lda runn
         sta ldrawn,x
         and #1
         sta ldir,x
-        lda lgen                ; difficulty: + 1 every 16 lanes, to 6
+        lda glev                ; difficulty: + 1 every 16 lanes, to 6 (glev:
+        cmp #6*16               ; the lanes made, 96 the most; lgen starts
+        bcs @lv                 ; again at 256)
+        inc glev
+@lv     lsr a
         lsr a
         lsr a
         lsr a
-        lsr a
-        cmp #7
-        bcc @lv
-        lda #6
-@lv     sta tmp
+        sta tmp
         jsr random
         and #3
         clc
@@ -147,7 +148,7 @@ newrun  jsr random
         beq newrun
         cmp #lt_rail
         bne @t
-        ldy lgen
+        ldy glev                ; (not lgen: at 256 that starts again)
         cpy #12
         bcc newrun
 @t      sta runt
@@ -199,9 +200,9 @@ lanemove
         lda ldir,x
         bne @left
         inc lx,x
-        jmp @n
+        bcs @n                  ; (always: bcc)
 @left   dec lx,x
-        jmp @n
+        bcs @n                  ; (always)
 @rail   jsr railmove
 @n      dex
         bpl @l
@@ -291,8 +292,14 @@ lanedraw
         jsr beam
         clc
         adc #24
-        bcs @rw
-        cmp tmp4
+        bcc @rb
+        ldx vb1                 ; past line 231 (after a tune's long play
+        beq @rw                 ; call): on NTSC its work could end in the
+        ror tlate               ; next picture, so this train is owed, the
+        bmi @rn                 ; next frame's (crossy.asm's @tr), no tick
+                                ; before it: a draw left out would leave
+                                ; cells of it (its ends alone are drawn)
+@rb     cmp tmp4
         bcc @rd
 @rw     ldx ehi
         jsr lanelast
@@ -376,14 +383,19 @@ lanedraw
 ; is near all the time it has (neither passed nor well below) waits for
 ; the next tick: with the loader busy, the same middle lanes every tick,
 ; so they froze, their cars and logs still moving for the hen. Here the
-; beam is above them all. A lane can take 71 lines with the loader busy:
-; started between lines 200 and 290 (vbok, checked again after the look
-; at the lanes), it is done by line 50 (the split by 85).
+; beam is above them all. A lane can take 28 lines for each of its objects
+; with the loader at its busiest (a program of zeros: 29): one of two or
+; three, started between lines 200 and 290 (vbok, checked again after the
+; look at the lanes), is done by line 78, one of four, 117 lines, started
+; by line 277, by line 82 (the split starts by 85).
 ; With the screen scrolling, the colour rows and bgwork take the rest of
 ; the vertical blank (a scroll waiting for its hidden buffer only pauses).
 ;   uses: everything
 ; ------------------------------------------------------------
-lanevb  lda bready               ; the hidden buffer first (bgwork's time)
+lanevb  lda bready              ; (3: its top row drawn, not shown yet: that
+        cmp #3                  ; lane stays as it was drawn)
+        bcs @x
+        tax                     ; the hidden buffer first (bgwork's time)
         bne @g                  ; once the camera nears a whole row (it
         lda vs                  ; waits for it there): fine scroll 4 on
         cmp #4
@@ -408,11 +420,17 @@ lanevb  lda bready               ; the hidden buffer first (bgwork's time)
         bcc @on
         lda lx,y                ; not on show after all (below the last
         sta ldrawn,y            ; row): nothing to draw
-        jmp lanevb
+        bcs lanevb              ; (always: cpx)
 @on     jsr vbok                ; still time? (on NTSC a pixel a draw,
         bcs @x                  ; vb1: 63 lines at most, so one started by
                                 ; line 262 is done by 62, before the split)
-        jsr entry
+        cmp #276-256            ; (a: the lines past 256) too late for four
+        bcc @dr                 ; objects? (patterns 0, 6 and 8; 7 waits
+        lda lpat,y              ; with them: the room)
+        sbc #1                  ; (c set)
+        cmp #5
+        bcs @x
+@dr     jsr entry
         jsr drawlane
         jmp lanevb              ; the next, while there is time
 @x      rts
@@ -521,9 +539,9 @@ lanefirst
         jsr entry
         lda lrow
         cmp #5
-        bcs lineof
+        bcs @j
         lda #5
-        bne lineof
+@j      jmp lineof
 lanelast
         jsr entry
         lda lrow
@@ -536,25 +554,16 @@ lanelast
         clc
         adc #7
         rts
-; lineof  the first line of row a (5-23): 91 + 8 (a - 5) + fine scroll
-lineof  asl a
-        asl a
-        asl a
-        adc #83-32              ; (carry clear)
-        adc vcur
-        rts
-
-; beam  the raster line, 255 in the vertical blank
+; beam  the raster line, 251 or more in the vertical blank
 beam    lda $d019               ; the beam past line 251 since the split
         lsr a                   ; (the raster latch: the line alone can't
         bcs @b                  ; say, it starts again at the top): 255
         bit $d011
         bmi @b
         lda $d012
-        cmp #251
-        bcc @x
+        rts
 @b      lda #255
-@x      rts
+        rts
 
 ; drawlane  lane lj, whose top row is lrow (3-24: drawn from 4 to 24)
 drawlane
@@ -579,9 +588,7 @@ drawlane
         bne @go
         rts                     ; nothing changed
 @go     sty tmp2
-        ldx lj
         lda lcol,x              ; its colour, if that changed (railways)
-        ldy tmp2
         cmp rowcol,y
         beq @pts
         tax
@@ -638,7 +645,7 @@ drawlane
         sta ldrawn,x
         lda #0
         sta tmp4
-        jmp @sd
+        beq @sd
 @x2     rts
 @one    ldy lt
         bne @dl
@@ -839,9 +846,9 @@ rowpt   sty tmp
         rts
 @t      lda #<trash
         sta 0,x
-        lda #>trash
         ldy tmp
-        jmp @h
+        lda #>trash
+        bne @h
 
 ; ------------------------------------------------------------
 ; objends  an object moved up to 3 px: the three cells at each end
@@ -947,7 +954,7 @@ objmove lda ox
         jsr putc
         iny
         lda #7
-        jmp putc
+        bne putc
 @r2     cpx #2
         bne @r3
         dey                     ; p = 2: RX -> INT, and R2 after it
@@ -957,7 +964,7 @@ objmove lda ox
 @r3     txa
         clc
         adc #6
-        jmp putc
+        bne putc
 @r0     ldy cell                ; into a new cell: BG, L0 (from LX) ... R0
         dey
         lda #0
@@ -971,7 +978,7 @@ objmove lda ox
         tay
         dey
         lda #6
-        jmp putc
+        bne putc
 @left   cmp #3
         beq @l3
         tax                     ; same first cell: L[p]
@@ -990,11 +997,10 @@ objmove lda ox
         tay                     ; c0 + n
         txa
         bne @l1
-        lda #0                  ; p = 0: R1 -> BG, RX -> R0 before it
-        jsr putc
+        jsr putc                ; p = 0 (a too): R1 -> BG, RX -> R0 before it
         dey
         lda #6
-        jmp putc
+        bne putc
 @l1     cpx #1
         bne @l2
         dey                     ; p = 1: INT -> RX before it, R1
@@ -1004,7 +1010,7 @@ objmove lda ox
         lda #1
 @l2     clc                     ; R[p]
         adc #6
-        jmp putc
+        bne putc
 @l3     ldy cell                ; into a new cell: L3, LX (from L0) ... R3
         lda #4
         jsr putc
@@ -1030,7 +1036,7 @@ objmove lda ox
 putc    pha
         tya
         and #63
-        jmp putx
+        bpl putx
 putt    pha
         tya
 putx    cmp #40
@@ -1064,14 +1070,16 @@ putx    cmp #40
         clc
         adc lcode               ; 20 or 21 below
         jmp @bt
-@hb     pha                     ; the bottom row has her block
-        lda (pa2),y
-        jsr henchr
+@hb     pha                     ; the bottom row has her block: in one of
+        tya                     ; her three columns?
+        sec
+        sbc bcol
+        cmp #3
         pla
-        bcs @hb1
+        bcc @hb1
         sta (pa2),y
-        jmp @top
-@hb1    stx tmp3
+        bcs @top                ; (always)
+@hb1    stx tmp3                ; bsave's cell: hent + column + a row's 3
         pha
         tya
         clc
@@ -1080,18 +1088,18 @@ putx    cmp #40
         adc #3
         tax
         pla
-        cpx #9                  ; (never outside her 9: zero page wraps)
-        bcs @hb2
         sta bsave,x
-@hb2    ldx tmp3
+        ldx tmp3
         jmp @top
 @ht     pha                     ; the top row has her block
-        lda (pa),y
-        jsr henchr
+        tya
+        sec
+        sbc bcol
+        cmp #3
         pla
-        bcs @ht1
+        bcc @ht1
         sta (pa),y
-        jmp @x
+        bcs @x                  ; (always)
 @ht1    stx tmp3
         pha
         tya
@@ -1099,17 +1107,15 @@ putx    cmp #40
         adc hent
         tax
         pla
-        cpx #9
-        bcs @ht2
         sta bsave,x
-@ht2    ldx tmp3
+        ldx tmp3
         jmp @x
 
 ; rput / rputt  as putc / putt, into pa alone (a row from scratch)
 rput    pha
         tya
         and #63
-        jmp rputx
+        bpl rputx
 rputt   pha
         tya
 rputx   cmp #40
@@ -1136,16 +1142,6 @@ lbot    byte 0                  ; regen1: bit 7 set while it draws a lane's top 
 ; rput/rputt while a row is drawn from scratch
 putv    jmp putc
 puttv   jmp putt
-
-; henchr  c set if a is one of the hen's characters
-henchr  cmp #hen0
-        bcc @n
-        cmp #hen1+9
-        bcs @no
-        sec
-        rts
-@no     clc
-@n      rts
 
 ; ------------------------------------------------------------
 ; regenrow  row a of the hidden buffer from scratch: world row
@@ -1220,8 +1216,8 @@ regen1  sta lrow
         sty oi
         jsr objwhole
         ldx lj
-        ldy oi
-        jmp @o
+        ldy oi                  ; (2 or more)
+        bne @o
 @x      rts
 @grass  lda lw                  ; trees at the edges (3 lanes in 4)
         lsr a
@@ -1361,53 +1357,48 @@ objwhole
 ; drawn, t_build shows it)
 ; ------------------------------------------------------------
 bgwork  lda bready
-        bne @x
+        bne bgrts
         lda pmode               ; a new world: once its lanes are made (in
         beq @r                  ; play they are; lgen wraps at 256)
         lda lgen
         cmp #16
-        bcc @x
+        bcc bgrts
 @r      lda cprow
         cmp #lastrow+1
-        bcs @done
+        bcs bgdone
         lda #12                 ; (a row can take 60 lines with the loader busy;
                                 ; the split starts by line 85)
         jsr beamto
-        bcs @x
+        bcs bgrts
         lda cprow
         jsr bgrow
         inc cprow
         bne @r
-@done   lda pmode
-        bne @x
+bgdone  lda pmode
+        bne bgrts
         lda #1
         sta bready
-@x      rts
+bgrts   rts
 
 ; bgtail  the same at the end of a frame's work, while the beam is
 ; above line 222 (a row can take 25 lines)
 bgtail  lda bready
-        bne @x
+        bne bgrts
         lda pmode
         beq @r
         lda lgen
         cmp #16
-        bcc @x
+        bcc bgrts
 @r      lda cprow
         cmp #lastrow+1
-        bcs @d
+        bcs bgdone
         jsr beam
         cmp #222
-        bcs @x
+        bcs bgrts
         lda cprow
         jsr bgrow
         inc cprow
         bne @r
-@d      lda pmode
-        bne @x
-        lda #1
-        sta bready
-@x      rts
 
 ; ------------------------------------------------------------
 ; colrows  colour ram rows colr-24 that differ from their lanes'
@@ -1473,4 +1464,4 @@ colall  ldy #24
         lda #5
         sta colr
         clc
-        jmp colrows
+        bcc colrows

@@ -103,6 +103,7 @@ mflags = hmflags                ; (fadekit.asm's names)
 pt_frame = $0407                ; the core's patch area (src/core.asm; tools/build.py
 pt_stop = $0409                 ; checks them)
 pt_step = $040b
+gk_moff = $0257                 ; $a5: S has turned the music off (src/modkit.asm)
 
 ; ------------------------------------------------------------
 ; init  the picture on (if any), the music started (if any)
@@ -115,17 +116,7 @@ init    lda #$20                ; the border black, unless the loader's
         bne @nb
         lda #0
         sta $d020
-@nb     lda #0
-        sta musicon
-        sta target
-        sta target+1
-        sta drawn
-        sta keyed
-        sta kup
-        sta exitreq
-        lda #1
-        sta wraps               ; the first play call at the next frame
-        lda ld_state
+@nb     lda ld_state            ; (its variables: as the file has them)
         lsr a
         bcs @nt
         lda #<(312*64)
@@ -176,11 +167,11 @@ init    lda #$20                ; the border black, unless the loader's
         beq @cc
         jsr pclear
 @cc     jsr colcopy
-        jsr sprinit
 @vb     bit $d011               ; on in the vertical blank
         bpl @vb
         lda #$3b                ; bitmap, screen on
         sta $d011
+        jsr sprinit             ; (with it: a chain's switch has the screen on, black)
 @music  lda hopt                ; a chain's: the tune playing already, started
         and #$10                ; by the module before: it plays on
         ldx hsong
@@ -189,8 +180,13 @@ init    lda #$20                ; the border black, unless the loader's
         bne @x                  ; sid quiet (the module before it in a chain
         jmp sidclr              ; may have left a voice on: a screech)
 @song   tax
+        beq @new
+        lda gk_moff             ; ... unless S turned it off in the module
+        cmp #$a5                ; before (the kit's soundkey): off here too
         bne @on
-        jsr sidclr
+        rts
+@new    sta gk_moff             ; (a tune started here is on: not left at $a5
+        jsr sidclr              ; by the tape before, for a module after this)
         lda #$0f
         sta $d418
         lda hmflags
@@ -276,8 +272,9 @@ frame   lda hnseq               ; the music first: the module's parts in?
         lda target+1
         adc per+1
         sta target+1
-@wr     lda target+1            ; past this frame: into the next ones
-        cmp flen+1
+        bcs @sub                ; (over 65535, a tune under 22 calls a second: a
+@wr     lda target+1            ; frame less is under it) past this frame: into
+        cmp flen+1              ; the next ones
         bcc @nw
         bne @sub
         lda target
@@ -494,14 +491,15 @@ sidclr  ldx #$18                ; every sid register to 0
 
         incasm "fadekit.asm"
 
-; ---- variables (no zero page) ----
+; ---- variables (no zero page): init sets only what isn't as it is
+; here (it is called once, on the bytes just loaded) ----
 musicon byte 0
 exitreq byte 0                  ; the fade's end
 tmp     byte 0
 flen    word 0                  ; a frame, 1/64 lines
 per     word 0                  ; between play calls, 1/64 lines
 target  word 0                  ; the next call, 1/64 lines into its frame
-wraps   byte 0                  ; frames to wait for before it
+wraps   byte 1                  ; frames to wait for before it (the first: the next)
 tl      byte 0                  ; its line
 th      byte 0
 prevl   byte 0                  ; the line last seen

@@ -7,10 +7,10 @@
 ; of bird characters alternate, so one is drawn while the other is
 ; on show. The loader's interrupt owns the IRQ line, so everything
 ; is timed by polling the raster:
-;   line 222+  status split: no scroll, black background (rows 21-22
-;              are even dirt, so a write anywhere in them is unseen)
 ;   line 251+  vertical blank: scroll, screen buffer, bird block
 ;   then       one game tick (5 in 6 frames on ntsc)
+;   line 222+  status split: no scroll, black background (rows 21-22
+;              are even dirt, so a write anywhere in them is unseen)
 ;
 ; Screens (both buffers, 40x25): rows 0-19 sky and pipes, scrolled
 ; 2 px a tick; 20 grass, 21-22 dirt (never change); 23 score; 24
@@ -87,6 +87,7 @@ st_title = 0
 st_play = 1
 st_dead = 2
 st_over = 3
+st_new = 4                      ; the next round's scene being drawn (newstep)
 
 ; ---- zero page ($10-$8f) ----
 st = $10                        ; state
@@ -96,7 +97,7 @@ ntscc = $13                     ; ntsc: 5 ticks in 6 frames
 xs = $14                        ; fine scroll: 7, 5, 3, 1
 front = $15                     ; buffer on show: 0 a, 1 b
 nfront = $16                    ; buffer to show at the next vblank
-copyrow = $17                   ; 0/10 copy rows, 20 column, 21 done, $ff wait
+copyrow = $17                   ; 0/10 copy rows, 20 column, 21 done, $ff wait (newstep: its row)
 byl = $18                       ; bird y (8.8, image top, playfield px)
 byh = $19
 vyl = $1a                       ; bird velocity (8.8, signed)
@@ -286,8 +287,6 @@ init    jsr gk_musinit          ; before the bird's characters (2-3) are
         lda #0                  ; drawn over the header
         sta $d015
         sta dbg_auto
-        lda #$0b
-        sta $d011
         jsr gk_bank             ; vic bank 3 (2 where a tool moved it)
         lda #0
         jsr gk_bord
@@ -325,7 +324,6 @@ init    jsr gk_musinit          ; before the bird's characters (2-3) are
         sta xs
         lda #1
         sta bset                ; so the first one drawn is set 0
-        lda #1
         sta bfrm
         jsr gk_keep
         jsr birdpos
@@ -334,7 +332,27 @@ init    jsr gk_musinit          ; before the bird's characters (2-3) are
         jsr gk_keep
         lda musicon             ; (the first frame plays the tune, if one
         sta mdue                ; plays: a tune playing on, a frame after
-        jmp newround            ; gk_kend's)
+        jsr newround            ; gk_kend's)
+@new    jsr newstep
+        lda st                  ; (st_title: 0)
+        bne @new
+        jsr gk_kend             ; (a tune playing on, a play call just now)
+@sp     lda $d012               ; on to the lines of a split, 222-250, so that
+        cmp #222                ; the first frame starts with its vertical
+        bcc @sp                 ; blank (above them, frame takes it for a late
+        cmp #251                ; one): its status is all new, 100 lines of
+        bcs @sp                 ; work, and begun lower it ends past its split
+        ; fall through
+
+; ------------------------------------------------------------
+; mus   the music, when a tick has asked for it
+;   uses: a, x, y
+; ------------------------------------------------------------
+mus     lda mdue
+        beq @x
+        dec mdue                ; (0)
+        jmp mplay
+@x      rts
 
 ; ------------------------------------------------------------
 ; stop  silence; the core blanks the screen after
@@ -350,39 +368,31 @@ stop    lda musicon
         rts
 
 ; ------------------------------------------------------------
-; frame  one frame: status split, vblank, one tick
+; frame  one frame: vblank, one tick, the status split
 ;   out:  carry set when the player has chosen to go on (only
 ;         asked for once ld_state bit 7 says the load is done)
+; The split is the last thing before it returns: the core, or a chain's
+; switch, shows the picture this leaves to its end and calls no more (up
+; to 1.0-rc27 the split came first: the last frame had the status rows in
+; the sky's blue)
 ; ------------------------------------------------------------
 frame
-@w1     lda $d012               ; status split, lines 222-250
-        cmp #222
-        bcc @w1
-        cmp #251
-        bcs @w1
-        lda #$10                ; no scroll, multicolour, 38 columns
-        sta $d016
-        lda #0
-        sta $d021
-        lda mdue                ; the music here, in the wait for the
-        beq @w2                 ; vblank, not in the tick's time
-        lda #0
-        sta mdue
-        jsr mplay
 @w2     bit $d011               ; vertical blank: line 251 on
         bmi @vb
         lda $d012
-        cmp #222                ; above the split: the music ran on into the
-        bcc @vb                 ; next frame (NTSC's 263 lines): its vertical
-        cmp #251                ; blank work at once, not a frame later with
-        bcc @w2                 ; the split's colours (MODULES.md: still recover)
-@vb     lda v_d016
+        cmp #251
+        bcs @vb
+        cmp #222                ; above the split: the music ran on into this
+        bcs @w2                 ; frame (NTSC's 263 lines): its vertical blank
+                                ; work at once, not a frame later with the
+                                ; split's colours (MODULES.md: still recover)
+@vb     lda #$1b                ; (the screen on before line 48, the first
+        sta $d011               ; time too)
+        lda v_d016
         sta $d016
         lda v_d021
         sta $d021
         jsr show
-        lda #$1b
-        sta $d011
         lda ld_state
         lsr a
         bcc @tick               ; pal: every frame
@@ -392,8 +402,27 @@ frame
         sta ntscc
         bne @held               ; ntsc: hold every sixth
 @tick   jsr tick
-@held   jsr status
-        jmp gk_exit             ; (c set: end, the music faded out first)
+@held   lda $d012               ; the status line, while there is time for it
+        cmp #166                ; before the split: all new it takes up to 80
+        bcs @ns                 ; lines, an error's text 60, the bar's next
+        jsr status              ; cell 20. Else in the next frame
+@ns     ldx #$10                ; no scroll, multicolour, 38 columns
+        ldy #0
+@w1     bit $d011               ; status split, lines 222-250 (the work ran
+        bmi @m                  ; past them: none, the next frame at once)
+        lda $d012
+        cmp #251
+        bcs @m
+        cmp #222
+        bcc @w1
+        stx $d016
+        sty $d021
+@m      jsr gk_exit             ; (c set: end, the music faded out first:
+        bcs @e                  ; before this frame's, or a sid tune's last
+        jsr mus                 ; call ran on into a picture with no frame
+        clc                     ; of its own, its sky the status rows' black)
+@e      rts                     ; the music here, in the wait for the vblank,
+                                ; not in the tick's time
 
 ; ------------------------------------------------------------
 ; show  (vertical blank) the staged buffer and bird block
@@ -484,12 +513,26 @@ blockptr
         sta pt3+1
         ora #$d8
         sta pt3+1
-        lda pt3+1
         and #3
         ldx front
         ora scrhi,x
         sta pt+1
-        rts
+birdx_  rts
+
+; ------------------------------------------------------------
+; birdlate  birdpos, but not late in the picture (after rows are copied,
+; with a tune whose play call takes long, on NTSC): the block takes up to
+; 85 lines and would run past the split. The field and the bird then move
+; in the next frame, two steps at once. Never at a swap (copyrow 0): a
+; short tick
+; ------------------------------------------------------------
+birdlate
+        lda copyrow
+        beq birdpos
+        lda $d012
+        cmp #160
+        bcs birdx_
+        ; fall through
 
 ; ------------------------------------------------------------
 ; birdpos  stage the bird's block for the next vblank: where it
@@ -498,7 +541,10 @@ blockptr
 ;   in:   byh, bfrm, xs, nfront (as they will be at the vblank)
 ;   uses: a, x, y, pt, pt2, tmp-tmp3
 ; ------------------------------------------------------------
-birdpos lda #birdx              ; x in the buffer: always even, as xs
+birdpos lda xs                  ; the field's scroll, with the bird
+        ora #$10                ; (birdlate may leave both)
+        sta v_d016
+        lda #birdx              ; x in the buffer: always even, as xs
         sec                     ; is odd, so whole multicolour pixels
         sbc xs
         tax
@@ -535,8 +581,7 @@ birdpos lda #birdx              ; x in the buffer: always even, as xs
         bcc @k                  ; show and the block overlaps itself;
         cmp #bset1+9            ; what is under it is in bsave
         bcs @k
-        lda nrow
-        clc
+        lda nrow                ; (c clear)
         adc celly3,x
         sec
         sbc brow
@@ -694,6 +739,8 @@ tick    inc frm
         dec tmr                 ; stays at 255
 @t      jsr readfire
         jsr sfxtick
+        lda musicon
+        pha
         jsr soundkey
         jsr startkey
         lda musicon             ; a music step at the next split (so
@@ -704,16 +751,19 @@ tick    inc frm
         dec flash
         lda #col_white
 @nf     sta v_d021
-        lda st
+        pla                     ; the music just turned on: its init has had this
+        eor musicon             ; tick's time (NTSC: the next split was missed)
+        beq @go
+        rts
+@go     lda st
         cmp #st_play
-        bne @n1
-        jmp t_play
-@n1     cmp #st_dead
-        bne @n2
-        jmp t_dead
-@n2     cmp #st_over
-        bne t_title
-        jmp t_over
+        beq t_play
+        cmp #st_dead
+        beq t_dead
+        cmp #st_over
+        bcc t_title             ; (0)
+        beq t_over
+        jmp newstep
 
 ; ---- get ready: the bird bobs, fire starts (the program starts as
 ; soon as it's in, unless -wait: the kit's startkey) ----
@@ -730,8 +780,7 @@ t_title lda frm
         lda fpress              ; fire plays
         bne @go
         jmp birdpos
-@go     lda #st_play
-        sta st
+@go     inc st                  ; st_play
         lda #0
         sta tmr
         sta copyrow             ; build the hidden buffer from now on
@@ -756,7 +805,8 @@ t_play  lda fpress
 @air    jsr scroll
         jsr pipes
         jsr wings
-        jmp birdpos
+        jmp birdlate
+tobird  jmp birdpos
 
 ; ---- hit: fall to the ground ----
 t_dead  jsr fall
@@ -764,18 +814,17 @@ t_dead  jsr fall
         sta bfrm
         lda byh
         cmp #birdmax
-        bcc @s
+        bcc tobird
         lda #birdmax
         sta byh
-        lda #st_over
-        sta st
+        inc st                  ; st_over
         lda #0
         sta tmr
         ldx #<tx_over           ; the messages, over whatever is there
         ldy #>tx_over
         lda #txr1
         jsr span
-@s      jmp birdpos
+        jmp best
 
 ; ---- game over: once loaded, the program starts (gk_done: with -wait,
 ; the end of a game); before, a lockout, then fire plays again ----
@@ -809,7 +858,7 @@ autopilot
         bmi @no
         lda #$ff
         sta tmp                 ; nearest pipe still ahead
-        ldx #$ff
+        tax
         ldy #3
 @f      lda pc4,y
         cmp #10
@@ -882,8 +931,7 @@ die     lda byh                 ; (a fall may end below the grass: the block the
         bcc @up
         lda #birdmax
         sta byh
-@up     lda #st_dead
-        sta st
+@up     inc st                  ; st_dead (from st_play)
         lda #0
         sta tmr
         sta vyl
@@ -891,7 +939,11 @@ die     lda byh                 ; (a fall may end below the grass: the block the
         lda #3
         sta flash
         jsr sfxhit
-        lda sch                 ; best score
+        jmp birdlate            ; (rows may be copied already in this tick)
+
+; the best score, as the bird lands
+best    lda sch                 ; (not in the hit's tick: it may be one of
+                                ; the longest, with rows to copy)
         cmp besth
         bcc @x
         bne @new
@@ -923,15 +975,11 @@ scroll  lda xs
         sec
         sbc #2
         bpl @nos
-        clc
-        adc #8
+        adc #8                  ; (c clear)
         sta xs
         jsr swap
-        jmp @st
+        jmp build
 @nos    sta xs
-@st     lda xs
-        ora #$10
-        sta v_d016
         jmp build
 
 ; the new character column is already in the back buffer
@@ -1015,8 +1063,7 @@ build   lda copyrow
         sta pt2
         lda rowhi,y
         ldy front
-        clc
-        adc scrhi,y
+        adc scrhi,y             ; (c clear)
         eor #$0c                ; screen a <-> b: the back buffer
         sta pt2+1
         stx tmp2
@@ -1077,7 +1124,7 @@ gencol  lda gk
 @s      sta newcol,x
         dex
         bpl @s
-        jmp @count
+        bmi @count
 @pipe   sta tmp                 ; column 0-3 of the pipe
         cmp #0                  ; (a store sets no flags)
         bne @nr
@@ -1173,12 +1220,15 @@ addpoint
         bcc @d
         lda scl
         adc #5                  ; (carry set: + 6) the next ten
-        sta scl
         cmp #$a0
-        bcc @d
+        bcc @s
+        ldx sch                 ; the hundreds, up to 999
+        cpx #9
+        lda #$99
+        bcs @s
+        inc sch
         lda #0
-        sta scl
-        inc sch                 ; the hundreds
+@s      sta scl
 @d
         jsr sfxpoint
         jsr drawscore
@@ -1187,13 +1237,72 @@ addpoint
         rts
 
 ; ------------------------------------------------------------
-; newround  the title scene, drawn in the hidden buffer and shown
-; at the next vblank
+; newround  the title scene, drawn in the hidden buffer over the next
+; ticks (newstep: the old one stands still meanwhile) and shown at the
+; vblank after the last. All in one tick, it ran on past the next
+; frame's status split: that frame had the status rows in the sky's blue
+; newstep  its next step: five rows of sky a tick, then the column to
+; come, then all that is seen
 ; ------------------------------------------------------------
 newround
-        lda #st_title
+        lda #st_new
         sta st
+        lda #0                  ; (the row it is at)
+        sta copyrow
+        rts
+
+newstep ldx copyrow
+        cpx #20
+        bcs @rest
+        lda front               ; the hidden buffer: sky
+        eor #1
+        tay
+        lda rowlo,x
+        sta pt
+        lda rowhi,x
+        ora scrhi,y
+        sta pt+1
+        ldy #200
+        lda #c_sky
+@c      dey
+        sta (pt),y
+        bne @c
+        txa                     ; (carry clear)
+        adc #5
+        sta copyrow
+        jmp gk_keep             ; (init's: a tune playing on keeps time)
+@rest   bne @last
+        inc copyrow
+        ldx #3
+        lda #$ff
+        sta pend
+@p      sta pc4,x
+        dex
+        bpl @p
+        lda #4
+        sta gk
+        lda #3
+        sta gcount
+        lda #8
+        sta ggap
+        jmp gencol
+@last   lda front
+        eor #1
+        sta nfront
+        ldx #<tx_title          ; the messages (first: before the beam)
+        ldy #>tx_title
+        lda #txr1
+        jsr span
+        ldx #<tx_ready
+        ldy #>tx_ready
+        lda #txr2
+        jsr span
+        ldx #<tx_again
+        ldy #>tx_again
+        lda #txr3
+        jsr span
         lda #0
+        sta st                  ; (st_title)
         sta tmr
         sta scl
         sta sch
@@ -1207,66 +1316,12 @@ newround
         sta v_d016
         lda #col_sky
         sta v_d021
-        lda #21
-        sta copyrow
-        lda #$ff
-        sta pend
-        sta pc4
-        sta pc4+1
-        sta pc4+2
-        sta pc4+3
-        lda #4
-        sta gk
-        lda #3
-        sta gcount
-        lda #8
-        sta ggap
-        jsr gencol
         jsr drawscore
-        lda front               ; the hidden buffer: sky, messages
-        eor #1
-        sta nfront
-        tax
-        lda scrhi,x
-        sta pt+1
-        lda #0
-        sta pt
-        ldx #20                 ; rows 0-19: 800 bytes
-        ldy #0
-        lda #c_sky
-@c      sta (pt),y
-        iny
-        cpy #40
-        bne @c
-        ldy #0
-        lda pt
-        clc
-        adc #40
-        sta pt
-        bcc @n
-        inc pt+1
-@n      jsr gk_keep             ; (init's: a tune playing on keeps time)
-        lda #c_sky
-        dex
-        bne @c
-        ldx #<tx_title
-        ldy #>tx_title
-        lda #txr1
-        jsr span
-        ldx #<tx_ready
-        ldy #>tx_ready
-        lda #txr2
-        jsr span
-        ldx #<tx_again
-        ldy #>tx_again
-        lda #txr3
-        jsr span
         jsr gk_keep
         lda #64
         sta byh
         jsr wings
-        jsr birdpos
-        jmp gk_kend             ; (init's: a tune playing on, a play call just now)
+        jmp birdpos
 
 ; ------------------------------------------------------------
 ; span  a message, centred in its 12-cell span, hi-res white: only
@@ -1397,8 +1452,7 @@ bcd3    sta tmp
         sta pt                  ; the last digit always
         lda tmp
         and #15
-@dig    cmp #0
-        bne @put
+@dig    bne @put                ; (the flags its callers' and, lsr)
         ldy pt
         bne @put
         lda #c_sky              ; leading zero: blank
@@ -1439,6 +1493,7 @@ imghi   byte >birdimg,>birdimg+33,>birdimg+66,>birdimg+99
         incasm "modkit.asm"
 codeend
         incasm "birdgfx.asm"
+
 runend                          ; what a tick uses ends here, below screen a (tools/build.py
                                 ; checks it: a text past it was drawn over, and stext ran wild)
         incasm "modinit.asm"    ; (init only: in screen a, which drawall draws over after)

@@ -15,21 +15,8 @@ inidone ldx #0
         sta scra+744,x          ; (to 999)
         inx
         bne @c
-        jsr titlego
+        jsr titlei
         jmp gk_kend             ; (a tune playing on: a play call just now)
-
-; ------------------------------------------------------------
-; stop  silence; the core blanks the screen after
-; ------------------------------------------------------------
-stop    lda musicon
-        beq @s
-        jsr mstop
-@s      lda #0
-        sta $d418
-        sta $d404
-        sta $d40b
-        sta $d412
-        rts
 
 ; ------------------------------------------------------------
 ; setmsg  a message on row 1, centred, both buffers (x/y: text)
@@ -65,13 +52,13 @@ drawscore
         ldy #>tx_best
         lda #30
         jsr ptext
-        lda scl
-        ldy sch
-        ldx #7
-        jsr bcd3
         lda bestl
         ldy besth
         ldx #35
+        jsr bcd3
+drawpts lda scl                 ; (a point: its digits only, 25 lines less in
+        ldy sch                 ; a tick that may be a long one)
+        ldx #7
         ; fall through
 
 ; three digits of bcd y:a at row 0, column x (no leading zeros)
@@ -133,7 +120,7 @@ addpoint
         bcs @s
         adc #6
         sta cspd
-@s      jmp drawscore
+@s      jmp drawpts
 
 ; ptext  text x/y at screen offset a (row x 40 + column, rows 0-1),
 ; both buffers
@@ -172,12 +159,22 @@ laneset lda crowd
         sta elast
         rts
 
+; lineof  the first line of row a (5-23): 91 + 8 (a - 5) + fine scroll
+lineof  asl a
+        asl a
+        asl a
+        adc #83-32              ; (carry clear)
+        adc vcur
+        rts
+
 ; vbok  c clear while the beam is between lines 200 and 290 (below the
-; picture, room for a lane before the split)
+; picture, room for a lane before the split); a: the lines past 256,
+; under 20 from line 236 on
 vbok    bit $d011
         bmi @hi
-        lda #199                ; up to 255: c set above line 200
-        cmp $d012
+        lda $d012               ; up to 255: c set above line 200
+        eor #$ff
+        cmp #256-200
         rts
 @hi     lda $d012               ; 256 on: up to 290 (c set from there)
         cmp #290-256

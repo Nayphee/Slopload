@@ -114,8 +114,6 @@ mainpart
 ; init  once, the screen off: set up, draw the desk, start the music
 ; ------------------------------------------------------------
 init    jsr gk_musinit          ; first: the header is characters 0-3
-        lda #$0b
-        sta $d011               ; (screen off: frame turns it on)
         ldx #$3f                ; zero page $10-$4f clear
         lda #0
 @z      sta $10,x
@@ -211,10 +209,12 @@ frame
         jmp gk_exit             ; (c set: end, the music faded out first)
 
 ; ------------------------------------------------------------
-; vbwork  in the vertical blank: the pointer, and each control whose
-; value changed: its knob (the cell it left a slot again) and its text
+; vbwork  in the vertical blank: the hint, the pointer, and each control
+; whose value changed: its knob (the cell it left a slot again) and its
+; text
 ; ------------------------------------------------------------
-vbwork  lda sel
+vbwork  jsr showhint
+        lda sel
         cmp ssel
         beq @ctl
         ldx ssel                ; the pointer away from the old strip, its name
@@ -412,13 +412,13 @@ stickin lda dbg_auto
         sta cv,x
 @x      rts
 
-; takeover  the stick's first move: the desk has the SID from now
+; takeover  the stick's first move: the desk has the SID from now (the
+; hint says so from the next vertical blank: drawn here, after a tune's
+; long play call, NTSC's beam was in its row)
 takeover
-        lda mixon
-        bne @x
-        inc mixon
-        jmp showhint
-@x      rts
+        lda #1
+        sta mixon
+        rts
 
 ; showhint  the hint for how things stand: no tune to mix, the desk
 ; waiting, or the desk's keys
