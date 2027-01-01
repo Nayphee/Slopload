@@ -220,7 +220,9 @@ b_head  ldx hidx
         bcs @full
         jmp birqx
 @full   lda hchk
-        beq @ok
+        beq @old                ; ($a5: a tape up to 1.0-rc29)
+        cmp #$cc                ; ($a5 xor $69)
+        beq @new
         lda bfst                ; no header: a program's first block is the
         beq @bad                ; loader's own, 4 pages (1,015 bytes more)
         lda #1                  ; and its check
@@ -228,6 +230,8 @@ b_head  ldx hidx
         lda hchk
         eor #$a5
         sta ld_chk
+        lda #$45                ; (eor: its check is an xor)
+        sta bcop
         lda #0
         sta ld_key
         lda #$f7
@@ -237,7 +241,14 @@ b_head  ldx hidx
         bne @data               ; (always)
 @bad    inc hdrbad
         jmp bplrst
-@ok     lda #2                  ; a gap in it: the loader takes nothing it
+@new    lda #$65                ; the check byte a sum: adc, from chkseed
+        ldx #$1b                ; (src/core.asm, b_data)
+        bne @ok                 ; (always)
+@old    lda #$45                ; an xor: eor, from 0
+        ldx #0
+@ok     sta bcop
+        stx ld_chk
+        lda #2                  ; a gap in it: the loader takes nothing it
         bit $dd0d               ; says, whatever its check byte
         bne @bad
         lda hbuf+2
@@ -247,7 +258,6 @@ b_head  ldx hidx
         lda hbuf+4
         sta ld_key
         lda #0
-        sta ld_chk
         sta iscore
         lda hbuf+5              ; flags bits 4-5: pulse set m - 2,
         lsr a                   ; bit 6: prefix code
@@ -283,7 +293,7 @@ b_pad   lda #<b_data
 
 ; ---- data byte: into the check only ----
 b_data  eor ld_key
-        eor ld_chk
+bcop    adc ld_chk              ; (adc: the carry is set; or eor)
         sta ld_chk
         dec ld_cnt
         bne @x
@@ -490,8 +500,7 @@ chktape lda #0
         sta $dd0f
         sta $dc0f
         sta $d020
-        lda #$ff
-        sta $dc00
+        jsr keyup               ; (RUN/STOP let go)
         lda $d011
         ora #$10
         sta $d011

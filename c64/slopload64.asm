@@ -16,9 +16,11 @@
 ; bytes (the music pool, 17 pages), below $a000; a tune's file as read,
 ; the trial's scratch, and while writing a block in the prefix code, at
 ; $a000-$c0ff (the BASIC rom switched out); the sections and the pulse
-; tables at $c100-$c5ff; a tune's relocations $c700, the show module
-; moved $cb00, listed names $cd00; the module or the picture in the RAM
-; under the I/O and the KERNAL, $d000-$fff9 (files.asm).
+; tables at $c100-$c5ff; a tune's relocations $c700; what is known of
+; the modules, the tune and the program $c912-$caff; the core and its
+; bridge $cb00; the KERNAL file's header and each block's plan $cf02;
+; listed names $be00; the module in the RAM under the I/O and the KERNAL,
+; $d000-$fff9 (files.asm).
 ; Zero page $02-$8f (BASIC's: the tool doesn't go back to BASIC).
 ; ------------------------------------------------------------
 
@@ -201,22 +203,17 @@ master  jsr mkcore
 @t      jsr mkfirst             ; the sections: KERNAL file and core
         lda xmem
         beq @nx
-        jmp xmaster
+        bne xmaster
 @nx     lda opt_out
         beq @tape
-        jmp tmaster
+        bne tmaster
 @tape   jsr secend              ; to the cassette, a block at a time
         jsr presspl
         bcc @w
         rts
 @w      jsr pri
         word tx_wcore
-        jsr motoron
-        jsr blank
-        lda #<seclist
-        ldx #>seclist
-        jsr wtape
-        jsr unblank
+        jsr wlist
         jsr blocks
         php
         jsr motoroff
@@ -271,19 +268,10 @@ tmaster jsr secend
         jsr taphead
         jsr pri
         word tx_wcore
-        jsr tapout
-        lda #<seclist
-        ldx #>seclist
-        jsr wtap
+        jsr wfile
         jsr clrchn
         jsr blocks
-        php
-        jsr tapclose            ; (an error at the close: the drive's, the
-        bcs @e                  ; tape not whole)
-        plp
-        rts
-@e      plp
-        sec
+        jsr tapclose            ; (c set: not whole)
 @x      rts
 
 ; ------------------------------------------------------------
@@ -323,16 +311,14 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
         lda xsecp+1
         sta p2+1
         jsr secblk
-        bcc @fy0
-        jmp @err
-@fy0
+        bcs @err
         lda p2
         sta xsecp
         lda p2+1
         sta xsecp+1
         jsr bpulses
         inc blk
-        jmp @b
+        bne @b
 @all    lda xsecp
         sta p2
         lda xsecp+1
@@ -349,10 +335,8 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
         jsr taphead
         jsr pri
         word tx_wall
-        jsr tapout
-        lda #<seclist
-        ldx #>seclist
-        jsr wtap
+        jsr wfile
+        clc
         jsr tapclose            ; (c set: an error at the close)
         php
         jsr xdone
@@ -362,12 +346,7 @@ xmaster lda p2                  ; (the list's end, kept: coding uses p2)
         bcs @err2
         jsr pri
         word tx_wall
-        jsr motoron
-        jsr blank
-        lda #<seclist
-        ldx #>seclist
-        jsr wtape
-        jsr unblank
+        jsr wlist
         jsr motoroff
         jsr xdone
         clc
@@ -414,20 +393,12 @@ blocks  jsr rdstart
         jsr slow
         lda opt_out
         beq @t
-        jsr tapout
-        lda #<seclist
-        ldx #>seclist
-        jsr wtap
+        jsr wfile
         jsr clrchn
         jmp @n
-@t      jsr motoron
-        jsr blank
-        lda #<seclist
-        ldx #>seclist
-        jsr wtape
-        jsr unblank
+@t      jsr wlist
 @n      inc blk
-        jmp @b
+        bne @b
 @x      jsr closeprg
         clc
         rts
@@ -435,6 +406,19 @@ blocks  jsr rdstart
 @err    jsr closeprg
         sec
         rts
+
+; wlist  the sections listed to the cassette, the motor on; wfile  to the
+; .tap file
+wfile   jsr tapout
+        lda #<seclist
+        ldx #>seclist
+        jmp wtap
+wlist   jsr motoron
+        jsr blank
+        lda #<seclist
+        ldx #>seclist
+        jsr wtape
+        jmp unblank
 
 motoron lda $01
         and #$df
@@ -559,7 +543,7 @@ secrs   sta t0
         sta t2
         lda #0
         sta t3
-        jmp secrunt
+        beq secrunt             ; (always)
 ; rom45  a KERNAL block's repeat: the first 45 symbol bytes made at
 ; romtmp (its countdown, $09-$01, and the data's first symbol) to p1 (the
 ; rest is as the first copy's: secrest)
@@ -597,7 +581,7 @@ secromd sta t0
         sta t2
         lda #>1011
         sta t3
-        jmp secromc
+        bne secromc             ; (always)
 secromd2
         sta t0
         stx t1
@@ -609,7 +593,7 @@ secromc lda #0
         sta t4
         sta t5
         sta t6
-        jmp secdib
+        beq secdib              ; (always)
 ; secpil  a pilot: t0/t1 pulses of table a's symbol 0, the last its
 ; symbol 3 (the sync)
 secpil  asl a

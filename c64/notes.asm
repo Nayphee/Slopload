@@ -61,6 +61,8 @@ txtpage = 23                    ; a chapter's lines on a page
 main    lda #0                  ; black, as the other tools
         sta $d020
         sta $d021
+        lda #$80                ; c= and shift don't change the case: each
+        sta $0291               ; page has its own
         lda $ba                 ; the drive last used: where it came from
         cmp #8
         bcs @d
@@ -98,7 +100,9 @@ main    lda #0                  ; black, as the other tools
 ; ------------------------------------------------------------
 ; quit  the upper case set again, and BASIC's READY
 ; ------------------------------------------------------------
-quit    lda #142
+quit    lda #0                  ; (c= and shift change the case again)
+        sta $0291
+        lda #142
         jsr chrout
         lda #13
         jsr chrout

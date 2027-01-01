@@ -41,8 +41,8 @@ opt_mst byte 0                  ; the tune starts: 0 before the modules load (th
                                 ; show module plays it first: -musicstart before,
                                 ; the default), 1 with the first module, 2 with a
                                 ; chain's second (the first silent)
-prgdev  byte 8
 tapdev  byte 8
+prgdev  byte 8                  ; (18 bytes: getfn, putfn)
 prglen  byte 0                  ; the program's file name
 prgname byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 tnlen   byte 0                  ; the name on tape
@@ -50,8 +50,8 @@ tname   byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 tapfnl  byte 0                  ; the .tap file's name (and ",p,w")
 tapfname byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 inlen   byte 0
-inbuf   byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-dsbuf   byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+inbuf   = $0200                 ; (40: BASIC's input buffer, its own no more)
+dsbuf   = inbuf+40              ; (40; hdrmus after it, to $0258: setup.asm)
 paddr   word 0                  ; the program: load address, length, end
 plen    word 0
 pend    word 0
@@ -147,10 +147,8 @@ plan    lda #0
         lda totlive
         ora totlive+1
         bne @cn
-        jsr pri
+        jsr prsec
         word tx_bnone
-        sec
-        rts
 @cn     lda nblk
         sta t7                  ; (the first block after them)
         lda #1
@@ -368,8 +366,7 @@ timepass
 @e      sec
 ; tpcl  a pass over the program's blocks done: its file closed (c kept)
 tpcl    php
-        lda #13
-        jsr chrout
+        jsr newrow
         jsr closeprg
         plp
         rts
@@ -650,17 +647,15 @@ addparts
         adc blh,x
         sta p2+1
         inc nblk
-        jmp @b
+        bne @b
 @next   ldx t5
         inx
         jmp @s
 @ok     clc
         rts
 @many                           ; (on into many)
-many    jsr pri
+many    jsr prsec
         word tx_many
-        sec
-        rts
 
 ; progs  each live block's progress (256 x done / total) and the core's
 ; step (2^24 / total, rounded; 65535 at most)
@@ -678,19 +673,32 @@ progs   lda #0
         lda bset,x
         and #1
         beq @after              ; the boot set with a game: after it
-@live   stx t7
-        lda #0                  ; done * 256 / total
+@live   jsr prog1
+        jmp @n
+@after  lda #255
+        sta bprog,x
+@n      inx
+        bne @b
+; prog1  block x's progress, done * 256 / totlive (255 at most), done past
+; it
+;   uses: a, y, t7 (x kept)
+prog1   stx t7
+        lda #0
         sta n24
+        sta n24+3
         lda done
         sta n24+1
         lda done+1
         sta n24+2
-        lda #0
-        sta n24+3
         jsr divtot
         ldx t7
-        lda q24
-        sta bprog,x
+        lda q24+1
+        ora q24+2
+        beq @q
+        lda #255
+        bne @p
+@q      lda q24
+@p      sta bprog,x
         lda done
         clc
         adc bll,x
@@ -698,11 +706,8 @@ progs   lda #0
         lda done+1
         adc blh,x
         sta done+1
-        jmp @n
-@after  lda #255
-        sta bprog,x
-@n      inx
-        bne @b
+        rts
+
 ; stepcal  stepv: 2^24 / totlive, rounded; 65535 at most
 stepcal lda #0                  ; 2^24 / total
         sta n24
@@ -768,20 +773,18 @@ mkcore  jsr corestd              ; (the fields: in the core's own layout,
         bpl @en
         lda #0                  ; (the core's autorun: never; a module ends
         sta coreb+cpt_auto      ; once the program is in unless -wait)
-        ldx #1                  ; RUN (1), or jmp (0)
+        ldx #$2c                ; a machine code start: bit $a659, jmp there
+        ldy opt_start+1
         lda opt_start
-        ora opt_start+1
-        beq @run
-        dex
+        bne @run
+        cpy #0
+        bne @run
+        ldx #$20                ; or RUN: jsr $a659, jmp $a7ae
+        ldy #>$a7ae
+        lda #<$a7ae
 @run    stx coreb+cx_run
-        lda opt_start
         sta coreb+cx_jmp
-        lda opt_start+1
-        sta coreb+1+cx_jmp
-        lda #$37
-        sta coreb+cx_port
-        lda #$58                ; cli
-        sta coreb+cx_irq
+        sty coreb+1+cx_jmp      ; (x_port and x_irq: as the core has them)
         lda pend
         sta coreb+cx_vt1
         lda pend+1
@@ -947,7 +950,7 @@ showl   lda opt_showl
         beq @n
         lda modon
         beq @n
-        jmp lined
+        bne lined
 @n      clc
         rts
 
@@ -1028,7 +1031,7 @@ corefx  lda corefxs
 @z      sta coreb+cfxp+3,x
         dex
         bpl @z
-        jmp fxflip
+        bmi fxflip
 @x      rts
 corefxd lda corefxs
         beq @x
@@ -1491,10 +1494,10 @@ tapsize jsr pri
         bcs @e
         jsr bpulses
         inc blk
-        jmp @b
+        bne @b
 @x      clc
 @e      jmp tpcl
-tx_ana  text "choosing each block's coding",0
+tx_ana  text "choosing each block's coding",13,0
 
 ; tapbase  tapn: the KERNAL file and the core (its pilot, sync, 1025
 ; bytes, and the bridge written in one go)
@@ -1596,18 +1599,15 @@ tapchk  lda tapn                ; its blocks
         word tx_room1
         lda tapdev
         ldx #0
-        jsr prdec16
-        jsr pri
+        jsr prdtx
         word tx_room2
         lda tneed
         ldx tneed+1
-        jsr prdec16
-        jsr pri
+        jsr prdtx
         word tx_room3
         lda tfree
         ldx tfree+1
-        jsr prdec16
-        jsr pri
+        jsr prdtx
         word tx_room4
         lda #0                  ; (no keys from before)
         sta $c6
@@ -1739,26 +1739,19 @@ pilblk  byte $f8,$4c,$00        ; 0.08 s: 19704 (the others)
 ; ------------------------------------------------------------
 getblk  lda #$ff                ; (a block read: pfxs isn't its symbols)
         sta pfxb
-        ldx blk
-        lda bll,x
-        sta t2
-        lda blh,x
-        sta t3
-        lda #<(blkb+10)
-        sta p1
-        lda #>(blkb+10)
-        sta p1+1
+        jsr bdata
         lda bsrc,x
         cmp #1
-        beq @disk
-        cmp #3                  ; (a chain's second module: its file)
+        bne @nd
+        jmp readblk
+@nd     cmp #3                  ; (a chain's second module: its file)
         bne @mem
         jmp readb
 @mem    lda bpl,x               ; from memory (the high pool too: all RAM)
         sta p2
         lda bph,x
         sta p2+1
-        php
+copyram php                     ; (copyn with all RAM switched in; c clear)
         sei
         lda #$34
         sta $01
@@ -1768,7 +1761,6 @@ getblk  lda #$ff                ; (a block read: pfxs isn't its symbols)
         plp
         clc
         rts
-@disk   jmp readblk
 
 ; copyn  t2/t3 bytes from p2 to p1
 copyn   ldy #0
@@ -1802,16 +1794,22 @@ readblk ldx blk
         beq @skip
         jsr closeprg
         jsr openprg
-        bcc @o
-        rts
-@o      lda paddr
-        sta rdpos
-        lda paddr+1
-        sta rdpos+1
+        bcs @x
+        lda rdpos               ; (where it was?)
+        eor paddr
+        bne @chg
+        lda rdpos+1
+        eor paddr+1
+        beq @skip
+@chg    jmp rdfail
+@x      rts
 @skip   jsr clrchn              ; (a .tap write left the input elsewhere;
         ldx #2                  ; untalked first: openprg leaves the drive
         jsr chkin               ; talking, and a TALK on top of a TALK
-                                ; loses a byte on VICE's host-folder drive)
+        bcc @sk0                ; loses a byte on VICE's host-folder drive)
+        jsr clrchn
+        lda prgdev              ; c set: its drive gone (chrin the keyboard)
+        jmp drgone
 @sk0    ldx blk                 ; skip to the block
         lda rdpos
         cmp bal,x
@@ -1825,10 +1823,7 @@ readblk ldx blk
         bne @sk0
         inc rdpos+1
         jmp @sk0
-@rd     lda bll,x
-        sta t2
-        lda blh,x
-        sta t3
+@rd     jsr blklen
         ldy #0
 @r      lda t2
         ora t3
@@ -1850,18 +1845,28 @@ readblk ldx blk
         jmp @r
 @ok     jsr clrchn
         clc
+        lda rdpos               ; its last byte: the file's last too? (it may
+        cmp pend                ; have grown since it was chosen)
+        bne @k
+        lda rdpos+1
+        eor pend+1
+        bne @k
+        lda eof
+        beq rdfail
+@k      clc
         rts
 @err    jsr clrchn
-        ldx #<tx_short
-        ldy #>tx_short
-        lda rderr               ; (a read error, not the file's end)
-        beq @es
-        ldx #<tx_rderr
-        ldy #>tx_rderr
-@es
-        jsr print
-        sec
-        rts
+rdfail  lda rderr               ; a read error, or not the file it was
+        beq @c
+        jsr prsec
+        word tx_rderr
+@c      jsr prsec
+        word tx_short
+
+; drgone  a file's drive (a) gone between two blocks (chain.asm's readb
+; too): what it says, c set
+drgone  jsr dstat
+        jmp drsay
 
 freq    byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 
@@ -1869,7 +1874,7 @@ freq    byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 bdata   jsr sp1
         word (blkb+10)
         ldx blk
-        lda bll,x
+blklen  lda bll,x               ; (t2/t3: block x's length)
         sta t2
         lda blh,x
         sta t3
@@ -1890,16 +1895,14 @@ showblk jsr pri
         clc
         adc #1
         ldx #0
-        jsr prdec16
-        jsr pri
+        jsr prdtx
         word tx_of
         lda nblk
         ldx #0
         jsr prdec16
         lda #':'
         jsr chrout
-        lda #' '
-        jsr chrout
+        jsr prsp
         ldx blk
         lda bal,x
         clc
@@ -1924,10 +1927,9 @@ showblk jsr pri
         tax
         pla
         jsr prhex4
-        lda #13
-        jmp chrout
+        jmp prcr
 
 tx_blk  text "block ",0
 tx_of   text " of ",0
 tx_many text "too many blocks",13,0
-tx_short text "the file ended early",13,0
+tx_short text "the file has changed: choose it again",13,0

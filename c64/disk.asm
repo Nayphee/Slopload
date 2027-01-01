@@ -59,18 +59,20 @@ dirshow lda inlen
         ldy #0
         jsr setlfs
         jsr open
-        bcs @e0
+        bcs @nd
         ldx #2
         jsr chkin
-        bcs @e0
+        bcs @nd
         jsr chrin               ; (its load address)
         jsr chrin
         lda #0
         sta t5
+        jsr readst              ; (no disk in it, say)
+        bne @nd
 @l      jsr chrin               ; a line's link
         jsr chrin
         jsr readst              ; (the end: past the last)
-        bne @e
+        bne @je
         jsr chrin               ; its number: blocks
         sta t0
         jsr chrin
@@ -90,8 +92,13 @@ dirshow lda inlen
         jsr chrout
         ldx #<tx_rderr
         ldy #>tx_rderr
-        jsr print
-@e0     jmp @e
+        bne @say                ; (always)
+@nd     jsr @e                  ; no drive there, or no directory: what it
+        lda ddev                ; says
+        jsr dstat
+        jmp prstat
+@say    jsr print
+@je     jmp @e
 @n      sta $d4                 ; (a 0: no quote mode)
         lda #13
         jsr chrout
@@ -119,7 +126,9 @@ dirshow lda inlen
         sta t5
         ldx #2
         jsr chkin
+        bcs @gn
         jmp @l
+@gn     jmp @nd                 ; (gone while the page was read)
 @e      jsr clrchn
         lda #2
         jmp close

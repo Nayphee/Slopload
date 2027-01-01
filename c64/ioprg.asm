@@ -8,11 +8,77 @@
 ; an address given after the call (a word: each use shorter than loading
 ; its two bytes; back after the word)
 ;   pri    the text there printed          uses: a, x, y, p3
+;   prdtx  the number a/x, then the text      uses: a, x, y, p3, t0-t3
+;   prsec  the same, then back to the caller's own caller with c set
 ;   sp1    p1 set to it                    uses: a, x, y, p3
 ;   slsrc  lcsrc set to it, sldst lcdst    uses: a, x, y, p3
 ; ------------------------------------------------------------
+prdtx   jsr prdec16
 pri     jsr arg
         jmp print
+prsec   jsr arg
+        pla
+        pla
+        jsr newrow
+        jsr print
+        sec
+        rts
+; newrow  on to the next row, unless at the start of one (x, y kept)
+newrow  lda $d3
+        beq prspx
+prcr    lda #13
+        byte $2c
+prsp    lda #' '                ; a new line; a space
+        jmp chrout
+prspx   rts
+
+; opnam  the file named at x/y (a its length) opened (setlfs done)
+opnam   jsr setnam
+        jmp open
+
+; rdln  a line of at most a keys (readline): its length, z
+rdln    jsr readline
+        lda inlen
+        rts
+
+; drsay  the drive's status line, c set
+drsay   jsr newrow
+        jsr prstat
+        sec
+        rts
+
+; badchr  a one of badcs' first y + 1 (what a file's name can't have; the
+; last three: can't start with): z set
+;   uses: y (keeps a, x)
+badchr  cmp badcs,y
+        beq @x
+        dey
+        bpl badchr
+@x      rts
+badcs   byte 34
+        text "*,:=?$#@"
+
+; getfn / putfn  a file's drive, its name's length and the name (18
+; bytes) from the address given to fdev, and from fdev there
+;   uses: a, x, y, p3
+getfn   jsr arg
+        jsr fnp
+@c      lda (p3),y
+        sta fdev,y
+        dey
+        bpl @c
+        rts
+putfn   jsr arg
+        jsr fnp
+@d      lda fdev,y
+        sta (p3),y
+        dey
+        bpl @d
+        rts
+fnp     stx p3
+        sty p3+1
+        ldy #17
+        rts
 sp1     jsr arg
         stx p1
         sty p1+1
@@ -47,7 +113,7 @@ arg     tsx                     ; (1, 2: back to the caller; 3, 4: its own)
 
 ; ------------------------------------------------------------
 ; the program file: openprg (channel 2 on prgdev, name prgname), its
-; load address read into paddr; rdbyte one byte (c set at the end, or
+; load address read into rdpos; rdbyte one byte (c set at the end, or
 ; at a read error: rderr 1 then; z
 ; clear: the last byte was read); closeprg
 ; ------------------------------------------------------------
@@ -58,17 +124,16 @@ openprg lda #2
         lda prglen
         ldx #<prgname
         ldy #>prgname
-        jsr setnam
-        jsr open
+        jsr opnam
         lda prgdev
         jsr dstat
         bcs @bad
         ldx #2
         jsr chkin
         jsr chrin
-        sta paddr
+        sta rdpos
         jsr chrin
-        sta paddr+1
+        sta rdpos+1
         jsr readst
         tax
         and #$bf                ; (end of file: a 2-byte file is still one,
@@ -79,14 +144,10 @@ openprg lda #2
         clc
         rts
 @rd     jsr closeprg
-        jsr pri
+        jsr prsec
         word tx_rderr
-        sec
-        rts
 @bad    jsr closeprg
-        jsr prstat
-        sec
-        rts
+        jmp drsay
 
 rdbyte  lda eof
         bne @end
@@ -150,15 +211,21 @@ tapopen ldx tapfnl              ; name,p,w after the typed name
         sta cmdkeep             ; is written (dstat: closing that would
         jsr dstat               ; close the .tap)
         bcc @ok
-        jsr prstat
+        jsr drsay
         lda #3
         jsr close
         sec
-        bcs tapfree
+        jmp tapfree
 @ok     rts
 
 tapout  ldx #3
-        jmp chkout
+        jsr chkout
+        bcc @x
+        jsr xdone               ; (its drive gone: what was written went to
+        clc                     ; the screen)
+        jsr tapclose
+        jmp mfail
+@x      rts
 
 taphead jsr tapout
         ldy #20                 ; (the bytes to write)
@@ -184,14 +251,41 @@ taphead jsr tapout
         bne @c
         jmp clrchn
 
+; tapclose  in: c set if the tape isn't whole (said). Out: c set then, or
+; at the drive's error now (said): the file, cut short, scratched (a name
+; it has is refused, so it is this run's), to be written again
 tapclose
+        php
         jsr clrchn
         lda #3
         jsr close
         lda tapdev
+        jsr dstat               ; (its command channel open after it: t6)
+        ldx t6
+        plp
+        bcs @s
+        lda dsbuf               ; (fine: 00)
+        ora dsbuf+1
+        cmp #'0'
+        clc
+        beq tapfree
+        jsr drsay
+        ldx t6
+@s      jsr chkout
+        bcs @x
+        lda #'s'
+        jsr chrout
+        lda #':'
+        ldx #0
+@n      jsr chrout
+        lda tapfname,x
+        inx
+        cpx tapfnl
+        bcc @n
+        beq @n
+@x      jsr clrchn
+        lda tapdev              ; (its answer, 01, read)
         jsr dstat
-        bcc tapfree
-        jsr prstat              ; (c set: the drive's error, said)
         sec
 tapfree lda #$ff                ; (the carry kept)
         sta cmdkeep

@@ -264,6 +264,8 @@ main    lda #<rtiv              ; restore: nothing (the nmi vector)
         sta $0318
         lda #>rtiv
         sta $0319
+        lda #$80                ; c= and shift don't change the case
+        sta $0291
         sei                     ; this program's interrupt (cirq; the
         lda #<cirq              ; KERNAL's again at the end: quit)
         sta $0314
@@ -327,7 +329,9 @@ menu    ldx #$ff
         jmp menu
 acts    word awrite,aread,awatch,ablock,ajit
 
-leave   lda #$37
+leave   lda #0                  ; c= and shift change the case again
+        sta $0291
+        lda #$37
         sta $01
         sei                     ; (RESTOR writes $0314/$0315 a byte at a time)
         jsr $ff8a               ; the KERNAL's vectors again (RESTORE: not
@@ -356,6 +360,8 @@ cirq    jsr $ffea
 look    lda #0
         sta $d020
         sta $d021
+        lda #$15                ; (upper case and graphics)
+        sta $d018
         lda #5
         sta 646
         lda #147
@@ -491,6 +497,23 @@ wstopd  ldx #<tx_stopped
         rts
 
 ; ------------------------------------------------------------
+; keyup  the key that stopped it let go (none down for 3 ms), and out of
+; the KERNAL's buffer: the next "press any key" would take it, and what
+; was found so far went before it was seen. Interrupts off, the rows of
+; the keyboard to look at chosen in $dc00 (all of them after it: $ff)
+;   uses: a, x
+; ------------------------------------------------------------
+keyup   ldx #0
+@u      lda $dc01
+        cmp #$ff
+        bne keyup
+        dex
+        bne @u
+        stx $c6
+        sta $dc00
+        rts
+
+; ------------------------------------------------------------
 ; scroff  the screen off, and a whole frame without it (no bad lines
 ; after); a C128 at 1 MHz
 ; ------------------------------------------------------------
@@ -594,11 +617,10 @@ wtest   lda $01                 ; the motor on, getting up to speed over
         lda $01                 ; the motor off
         ora #$20
         sta $01
-        lda #$ff
-        sta $dc00
         lda $d011
         ora #$10
         sta $d011
+        jsr keyup
         plp
         cli
         beq @st

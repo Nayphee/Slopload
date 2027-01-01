@@ -99,6 +99,8 @@ main    lda #<rtiv              ; restore: nothing (the nmi vector)
         sta $0318
         lda #>rtiv
         sta $0319
+        lda #$80                ; c= and shift don't change the case
+        sta $0291
         sei                     ; this program's interrupt (cirq; the
         lda #<cirq              ; KERNAL's again at the end: quit)
         sta $0314
@@ -111,6 +113,8 @@ main    lda #<rtiv              ; restore: nothing (the nmi vector)
         lda #0
         sta $d020
         sta $d021
+        lda #$15                ; (upper case and graphics)
+        sta $d018
         lda #5
         sta 646
         lda #147
@@ -165,6 +169,8 @@ write   jsr presspl
         ldx #<tx_bye
         ldy #>tx_bye
 quit    jsr print
+        lda #0                  ; c= and shift change the case again
+        sta $0291
         lda #$37
         sta $01
         sei                     ; (RESTOR writes $0314/$0315 a byte at a time)
@@ -587,7 +593,7 @@ sayit   lda tn+1                ; KB: tn / 1024, rounded up
         ldx #<tx_kb
         ldy #>tx_kb
         jsr print
-        jsr secs                ; seconds: dur / 985248
+        jsr secs                ; seconds
         lda t0                  ; minutes: / 60
         sta t2
         lda t1
@@ -622,8 +628,17 @@ sayit   lda tn+1                ; KB: tn / 1024, rounded up
         ldy #>tx_long
         jmp print
 
-; secs  t0/t1: dur / 985248, rounded down (dur / 16 by 61578)
-secs    lda dur                 ; n = dur / 16 (28 bits)
+; secs  t0/t1: dur in this machine's seconds, rounded down: / 985248, on
+; NTSC / 1022727 (dur / 16 by 61578 or 63920)
+secs    ldx #<61578
+        ldy #>61578
+        lda isntsc
+        beq @pal
+        ldx #<63920
+        ldy #>63920
+@pal    stx p2
+        sty p2+1
+        lda dur                 ; n = dur / 16 (28 bits)
         sta t4
         lda dur+1
         sta t5
@@ -638,7 +653,7 @@ secs    lda dur                 ; n = dur / 16 (28 bits)
         ror t4
         dex
         bne @sh
-        lda #0                  ; t0/t1 = n / 61578 (shift-subtract)
+        lda #0                  ; t0/t1 = n / p2 (shift-subtract)
         sta t0
         sta t1
         sta t2                  ; remainder (3 bytes)
@@ -654,10 +669,10 @@ secs    lda dur                 ; n = dur / 16 (28 bits)
         rol n24
         lda t2
         sec
-        sbc #<61578
+        sbc p2
         sta p1
         lda t3
-        sbc #>61578
+        sbc p2+1
         sta p1+1
         lda n24
         sbc #0
@@ -852,6 +867,7 @@ wend    lda $dd0d
         lda #0
         sta $dd0e
         sta $df0a
+        sta $d020               ; (the border black again)
         lda $dd0d
         lda $01                 ; the motor off
         ora #$20

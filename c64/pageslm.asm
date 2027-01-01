@@ -105,6 +105,7 @@ m_pgs = mbuf+1044               ; "P": this PETSCII-Load shows pages
         incasm "disk.asm"       ; ($ and @: a drive's files and commands)
 prch = chrout                   ; (print's character: no words packed here)
         incasm "wfile.asm"
+        incasm "swap.asm"
 
 ; ---- io.asm's variables ----
 inlen   byte 0
@@ -161,6 +162,8 @@ main    lda #<rtiv              ; restore: nothing (the nmi vector)
         sta $0318
         lda #>rtiv
         sta $0319
+        lda #$80                ; c= and shift don't change the case
+        sta $0291
         lda $ba                 ; the drive it was loaded from
         cmp #8
         bcc @d
@@ -269,6 +272,8 @@ diskkey lda inlen
         rts
 
 quit    jsr print
+        lda #0                  ; c= and shift change the case again
+        sta $0291
         lda #$37
         sta $01
         sei                     ; (RESTOR writes $0314/$0315 a byte at a time)
@@ -281,7 +286,9 @@ quit    jsr print
 rtiv    rti
 
 ; look  the screen cleared, its colours and character set the tool's
-look    lda #0
+look    jsr dark                ; (off while it changes: swap.asm)
+        jsr bottom
+        lda #0
         sta $d020
         sta $d021
         lda #$15
@@ -289,7 +296,8 @@ look    lda #0
         lda #5
         sta 646
         lda #147
-        jmp chrout
+        jsr chrout
+        jmp lit
 
 ; ------------------------------------------------------------
 ; mdraw  the screen cleared, the menu: the title (rows 0-1), lines 1-4
@@ -604,8 +612,9 @@ amod    lda mdev
         ldy #>q_mdrive
         jsr askfile
         bcc @nm
-        lda mok                 ; return alone: the one there is, kept; or
-        bne @keep               ; the name there is, tried
+        ldx mok                 ; return alone: the one there is, kept; or
+        bne @keep               ; the name there is, tried (on the drive typed)
+        sta mdev
         lda mnlen
         sta inlen
         tax
@@ -872,14 +881,14 @@ apages  lda mok
         lda hdr
         cmp #40
         beq @fx1
-        jmp @text
+@fx     jmp @text
 @fx1
         lda hdr+1
         cmp #25
-        bne @text
+        bne @fx
         lda hdr+4
         cmp #2
-        bcs @text
+        bcs @fx
         ldx #$f6                ; a .pet: lower case, or upper
         lda hdr+4
         beq @lc
@@ -920,7 +929,13 @@ apages  lda mok
         sta pbgc
 @p1     jsr pgdone
         jmp @done
-@short  ldx #<tx_short
+@short  lda feof                ; (its end, or a read error?)
+        and #$82
+        beq @end
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        bne @bad
+@end    ldx #<tx_short
         ldy #>tx_short
         bne @bad
 @set    ldx #<tx_set
@@ -1434,19 +1449,10 @@ ashow   lda npg
         ldx #<tx_nopg
         ldy #>tx_nopg
         jmp say
-@go     lda pbord
-        sta $d020
-        lda pbgc
-        sta $d021
-        ldx #$15                ; upper case, or lower
-        lda pd018
-        cmp #$f4
-        beq @u
-        ldx #$17
-@u      stx $d018
-        lda #0
+@go     lda #0
         sta t6
-@pg     ldx t6                  ; a page: its packed data, unpacked to the screen
+@pg     jsr dark                ; a page: its packed data, unpacked to the
+        ldx t6                  ; screen, off while it goes in (swap.asm)
         lda ptl,x
         clc
         adc #<pbuf
@@ -1478,6 +1484,18 @@ ashow   lda npg
         inc p1+1
 @n      dec t7
         bne @r
+        jsr bottom
+        lda pbord
+        sta $d020
+        lda pbgc
+        sta $d021
+        ldx #$15                ; upper case, or lower
+        lda pd018
+        cmp #$f4
+        beq @u
+        ldx #$17
+@u      stx $d018
+        jsr lit
 @k      jsr getin
         beq @k
         cmp #$5f                ; the back arrow: enough
@@ -1622,7 +1640,23 @@ awrite  lda mok
         lda mlen+1
         adc maddr+1
         sta mbuf+11
-        ldx #<q_out
+        ldy #2                  ; the first page's name: its own ending off,
+        ldx prglen              ; a .pet's or a .seq's
+        cpx #5
+        bcc @wo
+        lda prgname-3,x
+        cmp #'p'
+        bne @wo
+@wp     lda tx_pet,y
+        sta wold+1,y
+        dey
+        bpl @wp
+        bmi @wq
+@wo     lda tx_seq,y
+        sta wold+1,y
+        dey
+        bpl @wo
+@wq     ldx #<q_out
         ldy #>q_out
         jsr wname
         jsr wcreate
@@ -1746,7 +1780,9 @@ q_crow  text "a block counter's row (return: no)? ",0
 q_ccol  text "its first digit's column [",0
 q_secs  text "seconds a page shows before the next",13,"comes by itself (0: the stick alone)",13,"[",0
 q_out   text "the module's name [",0
-wold    text ".seq"                 ; (wfile.asm: the name's ending, and the new one)
+tx_pet  text "pet"
+tx_seq  text "seq"
+wold    text ".seq"                 ; (wfile.asm: the name's ending (or .pet: awrite), and the new one)
 wnew    byte 3
         text ".lm"
 codeend

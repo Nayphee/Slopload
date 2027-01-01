@@ -85,8 +85,7 @@ anykey  sec                     ; (on a new line, unless at its start)
         jsr plot
         tya
         beq @p
-        lda #13
-        jsr chrout
+        jsr prcr
 @p      jsr pri
         word tx_anyk
 @k      jsr getin
@@ -107,8 +106,7 @@ ptitle  pha
         pha
         ora #'0'
         jsr chrout
-        lda #' '
-        jsr chrout
+        jsr prsp
         pla
         tax
         lda lablo-1,x
@@ -126,12 +124,11 @@ ptitle  pha
         jsr plot
         cpy #39
         bcs @e
-        lda #' '
-        jsr chrout
+        jsr prsp
         jmp @sp
-@e      ldx #<tx_ttle
-        ldy #>tx_ttle
-        jmp print
+@e      jsr pri
+        word tx_ttle
+        rts
 tx_ttl  text 147,154,18," ",0   ; cleared; light blue, reverse
 tx_ttle text 146,5,13,0         ; (off, white, the next row)
 tx_write text "master the tape",0
@@ -156,8 +153,7 @@ mdraw   jsr pri
         lda #27                 ; its addresses, if they fit
         jsr room
         bcs @p1
-        lda #' '
-        jsr chrout
+        jsr prsp
         jsr prrange
         lda opt_start           ; and sys (not at $0801), if it fits
         ora opt_start+1
@@ -240,8 +236,7 @@ mdraw   jsr pri
         jsr item0
         ldy opt_pal
         jsr prsname
-        lda #' '
-        jsr chrout
+        jsr prsp
         ldy opt_pal
         jsr palst
         lda #1                  ; (all 12 timer values)
@@ -283,9 +278,9 @@ mdraw   jsr pri
         ldy #0
         clc
         jsr plot
-        ldx #<tx_keys
-        ldy #>tx_keys
-        jmp print
+        jsr pri
+        word tx_keys
+        rts
 tx_sdef text " (the default)",0
 tx_sys  text " sys ",0
 tx_cass text "cassette",0
@@ -318,8 +313,8 @@ propts  lda opt_gopt
         bpl @b
         ldx #<tx_ptim
         ldy #>tx_ptim
-@b      lda #32
-        jmp prroom
+@b      lda #31
+        bne prroom
 @r      rts
 prroom  stx p3                  ; the text at x/y, if the cursor is at
         sty p3+1                ; column a or before; else on the next row
@@ -349,8 +344,7 @@ item    stx irow
         pha
         ora #'0'
         jsr chrout
-        lda #' '
-        jsr chrout
+        jsr prsp
         pla
         tax
         lda lablo-1,x
@@ -509,8 +503,7 @@ aprog   lda prgdev
 @nm     jsr pri
         word q_prog
         lda #16
-        jsr readline
-        lda inlen
+        jsr rdln
         beq @x0                 ; return alone: kept
         lda inbuf
         cmp #'$'
@@ -524,7 +517,9 @@ aprog   lda prgdev
         bne @go
         jsr dcmd                ; @ alone: its status and commands
         jmp @nm
-@go     lda adev
+@go     jsr getfn               ; (the one before: back if this can't be
+        word prgdev             ; opened)
+        lda adev
         sta prgdev
         lda inlen
         sta prglen
@@ -534,11 +529,14 @@ aprog   lda prgdev
         inx
         cpx inlen
         bcc @cn
-        lda #0
-        sta pok
         jsr prepass
-        bcs @x
-        inc pok
+        bcc @in
+        lda pok                 ; (0: opened, and it won't do)
+        beq @x
+        jsr putfn
+        word prgdev
+        rts
+@in     inc pok
         jsr prpinfo             ; what it is
         lda tnset               ; the name on tape: the program's, unless typed
         bne @st
@@ -566,8 +564,7 @@ askst   jsr pri
         jsr pri
         word tx_ask
         lda #6
-        jsr readline
-        lda inlen
+        jsr rdln
         beq @x
         jsr inhex
         bcs askst
@@ -578,7 +575,7 @@ askst   jsr pri
 @a      sta opt_start
         stx opt_start+1
 @x      rts
-q_start text "not at $0801: its start, sys [",0
+q_start text "not at $0801: where it starts,",13,"sys [",0
 q_drive text "drive with the program [",0
 q_prog  text "its file name ($: files, @: disk,",13,"return: keep it)? ",0
 
@@ -586,14 +583,12 @@ q_prog  text "its file name ($: files, @: disk,",13,"return: keep it)? ",0
 prpinfo jsr prrange
         lda #','
         jsr chrout
-        lda #' '
-        jsr chrout
+        jsr prsp
         lda plen
         ldx plen+1
-        jsr prdec16
-        ldx #<tx_bytes
-        ldy #>tx_bytes
-        jmp print
+        jsr prdtx
+        word tx_bytes
+        rts
 tx_bytes text " bytes",13,0
 
 ; tnprog  the name on tape: the program's
@@ -616,7 +611,7 @@ aname   jsr pri
         bne @t
         lda #0                  ; (return: the program's)
         sta tnset
-        jmp tnprog
+        beq tnprog              ; (always)
 @t      sta tnlen
         lda #1
         sta tnset
@@ -630,6 +625,15 @@ aname   jsr pri
 q_tname text "the name after found (16 keys; clr,",13
         text "colours too). return: the program's",13,"? ",0
 
+; nomod  no module; nosec  no second one (c kept)
+nomod   lda #0
+        sta gok
+        sta opt_gopt
+nosec   lda #0
+        sta bok
+        sta chmv
+        rts
+
 ; 3  the module: a .lm file (a game, a loading screen, a picture:
 ; PICTURE-LM makes one); 0: none. Another one clears line 4's second
 agame   jsr pri
@@ -641,32 +645,22 @@ agame   jsr pri
         bcc @rd
         lda pkzero              ; 0: none (and no second, no options)
         beq @x0
-        lda #0
-        sta gok
-        sta bok
-        sta chmv
-        sta opt_gopt
+        bne nomod
 @x0     rts
-@rd     lda bok                 ; (a new first: no second, and the options
-        beq @ns                 ; asked for with it gone, whatever comes of
-        lda #0                  ; the reading)
-        sta opt_gopt
-@ns     lda #0
-        sta bok
-        sta chmv
-        jsr pri
+@rd     jsr pri
         word tx_reading
         jsr ldgame
+        bcc @in
+        ldx gok                 ; (nothing of it read: all as it was)
+        bne @x0
+@in     lda bok                 ; a new first: no second, and the options
+        beq @ns                 ; asked for with it gone
+        lda #0
+        sta opt_gopt
+@ns     jsr nosec
         bcs @x0
-        lda fdev
-        sta gdev
-        ldx #16
-@c      lda fnlen,x
-        sta gnlen,x
-        dex
-        bpl @c
-        lda #1
-        sta gok
+        jsr putfn
+        word gdev
         jsr pri
         word tx_gok
         ldx #0                  ; its parts
@@ -677,14 +671,12 @@ agame   jsr pri
         tax
         pla
         jsr prhex4
-        lda #' '
-        jsr chrout
+        jsr prsp
         ldx t6
         inx
         cpx gnp
         bcc @p
-        lda #13
-        jsr chrout
+        jsr prcr
         jmp askopt
 
 ; 4  the second module, after the first (a chain, the PC tool's -then):
@@ -692,9 +684,9 @@ agame   jsr pri
 ; the program loads; 0: none
 asecond lda gok
         bne @ok
-        ldx #<tx_first
-        ldy #>tx_first
-        jmp print
+        jsr pri
+        word tx_first
+        rts
 @ok     jsr pri
         word tx_mod0
         jsr athen               ; (chain.asm)
@@ -777,8 +769,13 @@ askms   lda gok
         jsr pri
         word q_late
         lda bok
-        beq @n3
-        jsr pri
+        bne @n2
+        lda opt_mst             ; (3 went with the second)
+        cmp #2
+        bne @n3
+        dec opt_mst
+        bne @n3
+@n2     jsr pri
         word q_late3
 @n3     lda opt_mst
         clc
@@ -800,7 +797,7 @@ q_late  text 13,"the music starts:",13,"  1 before the modules load",13,"  2 wit
 q_late3 text "  3 with the second module",13,0
 sfx_lm  byte 3,$2e,$4c,$4d,0    ; ".lm"
 tx_mod0 text "a .lm (pictures: picture-lm); 0: none",13,0
-tx_gok  text "a module, parts at ",0
+tx_gok  text "a module at ",0
 tx_first text "choose a module first (3)",13,0
 q_gend  text "once the program is in, it starts:",13,"  1 at once",13,0
 q_gend2 text "  2 when space is pressed",13,0
@@ -827,16 +824,11 @@ amusic  jsr pri
         word tx_reading
         jsr ldmus
         bcs @x
-        lda fdev
-        sta mdev
-        ldx #16
-@c      lda fnlen,x
-        sta mnlen,x
-        dex
-        bpl @c
-        lda mok                 ; what it is: its name, or why not
+        jsr putfn
+        word mdev
+        lda mok                 ; what it is: its name (or why not: said)
         cmp #2
-        beq @r
+        beq @x
         ldx #0
 @mt     lda mtitle,x
         beq @mte
@@ -848,15 +840,13 @@ amusic  jsr pri
         jsr chrout              ; (it fades out at the end, as every module's tune)
         jmp askms
 @x      rts
-@r                              ; (on into prwhyr)
 ; prwhyr  why the tune was refused, in red, and a new line
 prwhyr  lda #28
         jsr chrout
         jsr prwhy2
         lda #5
         jsr chrout
-        lda #13
-        jmp chrout
+        jmp prcr
 sfx_mus byte 4,$2e,$53,$4c,$4d,0  ; ".slm"
 tx_mus0 text "a .slm (sid-slm makes one); 0: none",13,0
 
@@ -941,31 +931,25 @@ aout    lda #1
         cmp #31
         bcs @td
         sta tapdev
-        jsr pri
+@tn     jsr pri
         word q_tfile
         lda #16
-        jsr readline
-        lda inlen
+        jsr rdln
         bne @tf
-        ldx #0                  ; (return: the name on tape's printable
-        ldy #0                  ; characters a disk's name can have, at
-                                ; most 12, then .tap)
+        tax                     ; (return: the name on tape's printable
+        sta tapfnl              ; characters a disk's name can have, at
+@t2n    ldy tapfnl              ; most 12, then .tap)
 @t2     cpx tnlen
         bcs @t2e
         lda tname,x
         inx
         cmp #' '
         bcc @t2
-        cmp #34                 ; (" * , : ? are the drive's own)
-        beq @t2
-        cmp #'*'
-        beq @t2
-        cmp #','
-        beq @t2
-        cmp #':'
-        beq @t2
-        cmp #'?'
-        beq @t2
+        sty tapfnl
+        ldy #8                  ; (the drive's own, and what a name can't start
+        jsr badchr              ; with: left out)
+        beq @t2n
+        ldy tapfnl
         cmp #$80
         bcc @t2k
         cmp #$a0
@@ -984,12 +968,20 @@ aout    lda #1
         sty tapfnl
 @xj     jmp @xm
 @tf     sta tapfnl
-        tax
-@t4     dex
-        lda inbuf,x
+        ldx #0
+        ldy #8                  ; (its first: $, # and @ neither)
+@t4     lda inbuf,x
         sta tapfname,x
-        txa
-        bne @t4
+        jsr badchr
+        beq @tb
+        ldy #5
+        inx
+        cpx tapfnl
+        bcc @t4
+        bcs @xm
+@tb     jsr pri
+        word tx_badnm
+        jmp @tn
 @xm     lda xkind               ; in one go from the expansion memory?
         beq @x
         lda #0
@@ -1004,7 +996,8 @@ aout    lda #1
 @x      rts
 q_out   text "to: 1 cassette  2 a .tap file [",0
 q_tdrive text "drive for the .tap file [",0
-q_tfile text ".tap file [name on tape.tap]? ",0
+tx_badnm text "a file can't have that name",13,0
+q_tfile text ".tap file [name on tape.tap]",13,"? ",0
 tx_dottap text ".tap"
 q_xmem  text "write it in one go from the expansion",13,"memory? y/n [y] ",0
 
@@ -1017,19 +1010,16 @@ acol    ldx #0                  ; the palettes, two a row: number, colours, name
 @l      stx t2
         cpx #10
         bcs @nn
-        lda #' '
-        jsr chrout
+        jsr prsp
 @nn     txa
         ldx #0
         jsr prdec16
-        lda #' '
-        jsr chrout
+        jsr prsp
         ldy t2
         jsr palst
         lda #2
         jsr prswatch
-        lda #' '
-        jsr chrout
+        jsr prsp
         ldy t2
         jsr prsname
         lda t2
@@ -1043,14 +1033,12 @@ acol    ldx #0                  ; the palettes, two a row: number, colours, name
         clc
         jsr plot
         jmp @n
-@r      lda #13
-        jsr chrout
+@r      jsr prcr
 @n      ldx t2
         inx
         cpx #npal
         bcc @l
-        lda #13
-        jsr chrout
+        jsr prcr
         lda opt_pal
         ldx #<q_col
         ldy #>q_col
@@ -1075,7 +1063,7 @@ acol    ldx #0                  ; the palettes, two a row: number, colours, name
         jmp lnset
 @x      rts
 q_col   text "colours [",0
-q_own   text "your own, 1-12 of 0-15 [",0
+q_own   text "your own, 1-12 of 0-15:",13,"[",0
 
 ; 8  the effect: 0 none (a plain border, the colours' first: the pc's
 ; -stripes with one colour), 1 classic and 3-8 the other classic
@@ -1087,13 +1075,11 @@ q_own   text "your own, 1-12 of 0-15 [",0
 ; module or the music
 aeff    ldx #0                  ; the effects, one a row: number, name and
 @l      stx t2                  ; a few words (column 13)
-        lda #' '
-        jsr chrout
+        jsr prsp
         txa
         ldx #0
         jsr prdec16
-        lda #' '
-        jsr chrout
+        jsr prsp
         ldx t2
         lda effnlo,x
         ldy effnhi,x
@@ -1118,8 +1104,7 @@ aeff    ldx #0                  ; the effects, one a row: number, name and
         jsr plot
         ldx t2
         jsr effsw
-        lda #13
-        jsr chrout
+        jsr prcr
         ldx t2
         inx
         cpx #neff
@@ -1211,7 +1196,7 @@ effsw   cpx #2
         inc t0                  ; (pcell takes it mod 16)
         dex
         bne @a
-        jmp pcend
+        beq pcend
 @v      cpx #7
         bcc @ao
         lda t0                  ; 7 eor: it and it eor the value; 8 line:
@@ -1438,8 +1423,7 @@ prfx    ldx opt_eff
         bcs @x                  ; (none, classic, block; sloppy: classic's place, no value)
         lda fxval,x
         beq @x
-        lda #' '
-        jsr chrout
+        jsr prsp
         lda opt_fxn
         ldx #0
         jmp prdec16
@@ -1494,8 +1478,7 @@ asknum  sta t5
         jsr print
         lda t5
         ldx #0
-        jsr prdec16
-        jsr pri
+        jsr prdtx
         word tx_ask
         lda #3
         jsr readline
@@ -1516,7 +1499,12 @@ prepass jsr pri
         jsr openprg
         bcc @o
         rts
-@o      lda #0
+@o      lda rdpos
+        sta paddr
+        lda rdpos+1
+        sta paddr+1
+        lda #0
+        sta pok
         sta plen
         sta plen+1
 @r      jsr rdbyte
@@ -1525,14 +1513,12 @@ prepass jsr pri
         bne @r
         inc plen+1
         bne @r
-        jmp @big                ; (64 KB: too big)
+        beq @big                ; (64 KB: too big)
 @e      jsr closeprg
         lda rderr               ; a read error: not the program's end
         beq @n
-        jsr pri
+        jsr prsec
         word tx_rderr
-        sec
-        rts
 @n
         lda paddr
         clc
@@ -1558,8 +1544,6 @@ prepass jsr pri
         clc
         rts
 @big    jsr closeprg
-        jsr pri
+        jsr prsec
         word tx_nofit
-        sec
-        rts
 tx_nofit text "it must be in $0801-$fff9",13,0

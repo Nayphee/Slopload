@@ -60,15 +60,16 @@ padchk  lda #$ff
 ; or the prefix code), then the bridge (written in one go, but the last
 ; block) or its trailer; lay/layn: where and how long
 ; ------------------------------------------------------------
-layblk  jsr bdata               ; bchk: the data's xor
-        lda #0
+layblk  jsr bdata               ; bchk: the data's check
+        lda #$1b                ; (src/abi.asm's chkseed)
         sta bchk
 @c      lda t2
         ora t3
         beq @k
         ldy #0
         lda (p1),y
-        eor bchk
+        sec
+        adc bchk
         sta bchk
         jsr bnext
         jmp @c
@@ -280,7 +281,7 @@ bhead   ldx blk
         iny
         lda bprog,x
         sta (p3),y
-        lda #$a5                ; the check
+        lda #$69                ; the check (src/abi.asm's hseed)
         ldy #7
 @c      eor (p3),y
         dey
@@ -338,7 +339,7 @@ bpulses jsr blkpil
         jmp addty
 
 ; ------------------------------------------------------------
-; freqs  bchk (the data's xor), bkey (each 2-bit position's most common
+; freqs  bchk (the data's check: src/core.asm's b_data), bkey (each 2-bit position's most common
 ; pair to class 0, the lowest on a tie), pkey (a bit set where fewer than
 ; half the bytes have it)
 ; ------------------------------------------------------------
@@ -351,16 +352,18 @@ freqs   ldx #31
 @z2     sta ones,x
         dex
         bpl @z2
+        lda #$1b                ; (src/abi.asm's chkseed)
         sta bchk
         jsr bdata
 @c      lda t2
         ora t3
         bne @c1
-        jmp @k
+        beq @k
 @c1     ldy #0
         lda (p1),y
         sta t0
-        eor bchk
+        sec
+        adc bchk
         sta bchk
         lda t0                  ; the bits' counts (16-bit, bit 0 first)
         ldx #0
@@ -867,10 +870,8 @@ choose  ldx blk                 ; nbody = n + 2 (pad, check)
 @k      sta bk,x
         clc
         rts
-@none   jsr pri
+@none   jsr prsec
         word tx_noset
-        sec
-        rts
 tx_noset text "no coding fits the module's share",13,0
 
 ; the lists: 0-2 2 bits a pulse m 2-4, 3-5 the prefix code m 2-4
@@ -1056,7 +1057,7 @@ lpick   ldx #$ff
 ; ------------------------------------------------------------
 check   lda cpf
         beq @dib
-        jmp chkpfx
+        bne chkpfx
 @dib    lda #<38400             ; 100 x 384 x nbody > share x cycles: no
         sta m32a
         lda #>38400

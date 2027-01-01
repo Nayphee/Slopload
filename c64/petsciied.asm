@@ -78,6 +78,7 @@ pcol = $4400                    ; ... and its 1,000 colours
         incasm "disk.asm"       ; ($ and @: a drive's files and commands)
 prch = chrout                   ; (print's character: no words packed here)
         incasm "wfile.asm"
+        incasm "swap.asm"
 
 ; ---- io.asm's variables ----
 inlen   byte 0
@@ -267,7 +268,9 @@ quit    jsr print
 rtiv    rti
 
 ; look  the screen cleared, its colours and character set the tool's
-look    lda #0
+look    jsr dark                ; (off while it changes: swap.asm)
+        jsr bottom
+        lda #0
         sta $d020
         sta $d021
         lda #$15
@@ -275,7 +278,8 @@ look    lda #0
         lda #5
         sta 646
         lda #147
-        jmp chrout
+        jsr chrout
+        jmp lit
 
 ; ------------------------------------------------------------
 ; mdraw  the screen cleared, the menu: the title (rows 0-1), lines 1-5
@@ -675,7 +679,8 @@ afont   lda fdev
         sta fok
 @keep   clc
         rts
-@nm     sta fnlen
+@nm     lda inlen               ; (a is a name of one character itself)
+        sta fnlen
         tax
 @c      dex
         lda inbuf,x
@@ -801,7 +806,13 @@ rdpet   ldx #<tx_reading
         stx ccol
         clc
         rts
-@short  ldx #<tx_short
+@short  jsr readst              ; (its end, or a read error?)
+        and #$bf
+        beq @end
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        bne @say
+@end    ldx #<tx_short
         ldy #>tx_short
         bne @say
 @size   ldx #<tx_size
@@ -1044,7 +1055,7 @@ wname0  ldx #<q_out
 ; edit  the screen on the C64's, as it will show, and edited there
 ; (the keys: the header's list); f7 or run/stop back to the menu
 ; ------------------------------------------------------------
-edit    jsr drawscr
+edit    jsr showscr
 @loop   jsr curat               ; the cursor's cell, kept
 @w      jsr getin
         bne @key
@@ -1247,7 +1258,8 @@ curat   ldx crow
         rts
 
 ; curblink  the cursor shown (the character reversed, in the pen's
-; colour) or the cell as it is, by turns
+; colour, or one that shows when that is the background's) or the cell
+; as it is, by turns
 curblink
         ldy #0
         lda cvis
@@ -1255,7 +1267,7 @@ curblink
         lda cch
         eor #$80
         sta (sp),y
-        lda pen
+        jsr penvis
         sta (cp),y
         lda #1
         sta cvis
@@ -1291,12 +1303,8 @@ chars   jsr scrtake             ; (the screen kept: drawn again after)
         sta $dae8,x
         inx
         bne @cl
-        lda pen                 ; (their colour: the pen's, or one that
-        cmp bg                  ; shows when that is the background's)
-        bne @pc
-        ldx bg
-        lda contr,x
-@pc     sta t3
+        jsr penvis              ; (their colour)
+        sta t3
         ldx #0                  ; the grid
 @g      stx t2
         txa
@@ -1369,6 +1377,16 @@ chars   jsr scrtake             ; (the screen kept: drawn again after)
         clc
         rts
 
+; penvis  a = the pen's colour, or one that shows when that is the
+; background's
+;   uses: x
+penvis  lda pen
+        cmp bg
+        bne @x
+        ldx bg
+        lda contr,x
+@x      rts
+
 ; gridat  sp, cp the grid's cell for character a; y 0
 ;   uses: a, x, y
 gridat  pha
@@ -1396,11 +1414,22 @@ gridat  pha
         rts
 
 ; ------------------------------------------------------------
-; drawscr  the screen on the C64's: codes, colours, border, background,
-; case or font
+; showscr  the screen in the menu's place: off while it goes in, on with
+;          its border, background, case or font (swap.asm)
+; drawscr  the screen on the C64's: codes and colours
 ; scrtake  the C64's screen back into it (the colours' low four bits)
 ; setvic   $d018: the font of its own, or the C64's in the screen's case
 ; ------------------------------------------------------------
+showscr jsr dark
+        jsr drawscr
+        jsr bottom
+        lda border
+        sta $d020
+        lda bg
+        sta $d021
+        jsr setvic
+        jmp lit
+
 drawscr ldx #0
 @c      lda pcod,x
         sta $0400,x
@@ -1420,10 +1449,8 @@ drawscr ldx #0
         sta $dae8,x
         inx
         bne @c
-        lda border
-        sta $d020
-        lda bg
-        sta $d021
+        rts
+
 setvic  lda #$1e                ; a font of its own: at $3800
         ldx fok
         bne @u

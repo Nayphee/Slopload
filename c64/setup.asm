@@ -38,6 +38,8 @@ grel    word 0                  ; its relocations' place in the pool (high 0: no
 grln    word 0                  ; ... their length
 gflen   word 0                  ; its file's length
 gorig   byte 0,0,0,0,0,0,0,0,0  ; its header's +16 to +24, as read
+gsum    word 0                  ; its parts' bytes, summed (sumb)
+fsum    word 0                  ; ... the sum while it's made
 
 ; ---- the tune (in the music pool) ----
 mkind   byte 0                  ; 2: a prepared .slm
@@ -63,18 +65,33 @@ mpool   = mpoolp*256            ; the tune's bytes: mpool + its offset in its pa
 ; ldgame  the game fdev/fname read into the high pool and checked: its
 ; parts, entry points, claim, jitter and share, and where its
 ; relocations are (MODULES.md, "A module that moves")
-;   out:  c set if it can't be (said); gok
+;   out:  c set if it can't be (said); gok (as it was, and the pool, if
+;         nothing of the file was read); gsum
+;   note: hplen, the bytes in the pool, is only set when some of them are
+;         new: the music first's player goes after them (mfirst, toshow)
 ; ------------------------------------------------------------
-ldgame  lda #0
-        sta hpool
-        sta gmvd
-        jsr tohigh              ; (not read: the one chosen before stays
-        bcc @r                  ; chosen, to be read again: its disk not in)
-        rts
-@r      lda #0
+ldgame  jsr sp1
+        word hpbase
+        lda #<hpmax
+        sta fmax
+        lda #>hpmax
+        sta fmax+1
+        jsr fload
+        bcc @r
+        lda flen
+        ora flen+1
+        beq @x
+@r      lda flen
+        sta hplen
+        lda flen+1
+        sta hplen+1
+        lda #0
         sta gok
-        lda #1
+        sta gmvd
         sta hpool
+        bcc @rd
+@x      rts
+@rd     inc hpool
 
 ; gparse  ... the module in the pool (hplen bytes) parsed: its fields
 ; (gmvd 1: moved a VIC bank down, gmove's: its claim to the end $c000)
@@ -177,22 +194,44 @@ gparse  jsr sp1                 ; the parts: address, length, bytes
         sbc p1+1
         bcc @bd
         jmp @p
-@end    lda gnp                 ; the main part: PLG1, 32 bytes or more
-        beq @bd
+@end    lda gmvd                ; its parts' bytes summed (as the file has
+        bne @sm                 ; them)
+        sta fsum
+        sta fsum+1
+        lda p1
+        sta t6
+        lda p1+1
+        sta t7
+        jsr sp1
+        word hpbase
+        ldy #0
+@su     jsr hget
+        jsr sumb
+        inc p1
+        bne @s1
+        inc p1+1
+@s1     lda p1
+        cmp t6
+        lda p1+1
+        sbc t7
+        bcc @su
+        lda fsum
+        sta gsum
+        lda fsum+1
+        sta gsum+1
+@sm     lda gnp                 ; the main part: PLG1, 32 bytes or more
+        beq @b2
         lda gplh
         bne @l
         lda gpll
         cmp #32
-        bcc @bd
-@l      lda gppl
-        sta p1
-        lda gpph
-        sta p1+1
+        bcc @b2
+@l      jsr mainp1
         ldy #3
 @m      jsr hget
         cmp plgmagic,y
         beq @bq8
-        jmp @bad
+@b2     jmp @bad
 @bq8    dey
         bpl @m
         ldy #4                  ; init, frame, stop
@@ -273,39 +312,28 @@ gparse  jsr sp1                 ; the parts: address, length, bytes
         sta gok
         clc
         rts
-@bad    ldx #<tx_notlm
-        ldy #>tx_notlm
-        jmp prfail
-@jit    ldx #<tx_gjit
-        ldy #>tx_gjit
-        jmp prfail
-@ldr    ldx #<tx_gldr
-        ldy #>tx_gldr
-        jmp prfail
+@bad    jsr prsec
+        word tx_notlm
+@jit    jsr prsec
+        word tx_gjit
+@ldr    jsr prsec
+        word tx_gldr
 plgmagic byte $50,$4c,$47,$31   ; "PLG1"
 tx_notlm text "not a module (.lm)",13,0
 tx_gjit  text "its jitter is over 64: the loader can't",13,0
 tx_gldr  text "it needs the loader's memory",13,0
 
-; prfail  the text at x/y, c set
-prfail  jsr print
-        sec
-        rts
+; sumb  the byte a into fsum: turned a bit to the left, a added
+;   uses: a
+sumb    asl fsum
+        rol fsum+1
+        adc fsum
+        sta fsum
+        bcc @x
+        inc fsum+1
+@x      rts
 
-; tohigh  fdev/fname read into the high pool (from $d000): hplen
-tohigh  jsr sp1
-        word hpbase
-        lda #<hpmax
-        sta fmax
-        lda #>hpmax
-        sta fmax+1
-        jsr fload
-        lda flen
-        sta hplen
-        lda flen+1
-        sta hplen+1
-        rts
-hplen   = mnrel+2               ; (2)
+hplen   = mnrel+2               ; (2) the high pool's bytes in use (ldgame)
 
 ; gclaims  lmcl: the game's claims, the main part to its claim's end,
 ; the others as they are; gcmv 1: as they would be a VIC bank down (its
@@ -379,7 +407,20 @@ gclaims lda #0
 ;   out:  c set if it can't be read; mok 1 (fine) or 2 (refused: mwhy,
 ;         said)
 ; ------------------------------------------------------------
-ldmus   lda #0
+ldmus   jsr sp1
+        word stage
+        lda #<stagemax
+        sta fmax
+        lda #>stagemax
+        sta fmax+1
+        jsr fload
+        bcc @r
+        lda flong               ; too long to read: refused as over 4 KB
+        beq @e                  ; (not read: the one before stays)
+        lda #r_long
+        bne mrefuse
+@e      rts
+@r      lda #0
         sta mok
         sta mnrel
         sta mnrel+1
@@ -389,20 +430,7 @@ ldmus   lda #0
         sta mtitle,x
         dex
         bpl @z
-        jsr sp1
-        word stage
-        lda #<stagemax
-        sta fmax
-        lda #>stagemax
-        sta fmax+1
-        jsr fload
-        bcc @r
-        lda flong               ; too long to read: refused as over 4 KB
-        beq @e
-        lda #r_long
-        jmp mrefuse
-@e      rts
-@r      ldx #2                  ; what is it?
+        ldx #2                  ; what is it?
 @m      lda stage+1,x
         cmp sidmagic,x
         bne @nsd
@@ -469,7 +497,11 @@ asc2pet cmp #$61                ; (A-Z, digits, signs as they are)
 
 ; tomusp  mlen bytes from p2 to the music pool, at mload's offset in its
 ; page: mpool + (mload and 255)
-tomusp  lda mload
+tomusp  jsr musp1
+        jmp copyn
+; musp1  p1 the tune's bytes in the pool, t2/t3 their length; matmus  mat
+; where it plays; mainp1  p1 the module's main part in its pool
+musp1   lda mload
         sta p1
         lda #>mpool
         sta p1+1
@@ -477,7 +509,22 @@ tomusp  lda mload
         sta t2
         lda mlen+1
         sta t3
-        jmp copyn
+        rts
+matmus  lda mload
+        sta mat
+        lda mload+1
+        sta mat+1
+        rts
+shlen   lda #<showlen          ; (t2/t3 the show module's length)
+        sta t2
+        lda #>showlen
+        sta t3
+        rts
+mainp1  lda gppl
+        sta p1
+        lda gpph
+        sta p1+1
+        rts
 
 ; ------------------------------------------------------------
 ; ldslm  a prepared tune (.slm, version 2) at stage: its fields, its
@@ -673,8 +720,7 @@ nwhy    = 16
 prwhy   jsr pri
         word tx_refused
         jsr prwhy2
-        lda #13
-        jmp chrout
+        jmp prcr
 prwhy2  ldx mwhy
         cpx #nwhy
         bcc @k
@@ -686,8 +732,7 @@ prwhy2  ldx mwhy
         ldx mwhy
         lda whyadr,x
         beq @nl
-        lda #' '
-        jsr chrout
+        jsr prsp
         lda mwhya
         ldx mwhya+1
         jmp prhex4
@@ -707,7 +752,7 @@ rsn3      text "a .sid: sid-slm makes the .slm",0
 rsn5      text "over 4096 bytes",0
 rsn6      text "old .slm: prepare again",0
 rsn9      text "the module's zero page",0
-rsn10     text "module needs once a frame",0
+rsn10     text "modules play 50 a second",0
 rsn11     text "too slow beside a module",0
 rsn12     text "in the module's memory",0
 rsn13     text "no room beside the show module",0
@@ -1069,10 +1114,7 @@ pltune  lda mload+1             ; (moves keep the offset in the page)
         rts
 @h      lda #2
         sta mflg
-        lda mload
-        sta mat
-        lda mload+1
-        sta mat+1
+        jsr matmus
         jsr pltry
         bcs @ok
         lda mnrel
@@ -1574,9 +1616,8 @@ prepare lda opt_lines           ; a style: its patch and colours in the
         bcc @c2
         cmp #c2x
         beq @p
-        ldx #<tx_c2bad
-        ldy #>tx_c2bad
-        jmp prfail
+        jsr prsec
+        word tx_c2bad
 @p      lda #0
         sta npart
         sta lclaim
@@ -1598,9 +1639,8 @@ prepare lda opt_lines           ; a style: its patch and colours in the
         bne @ng
         lda gok
         bne @gm
-        ldx #<tx_needg
-        ldy #>tx_needg
-        jmp prfail
+        jsr prsec
+        word tx_needg
 @gm     lda bok                 ; a second module: a chain
         sta chainon
         ldx opt_mst             ; (the tune with the second: the first silent)
@@ -1619,9 +1659,8 @@ prepare lda opt_lines           ; a style: its patch and colours in the
         and bbord
 @g1     lsr a
         bcs @gb
-        ldx #<tx_gbord
-        ldy #>tx_gbord
-        jmp prfail
+        jsr prsec
+        word tx_gbord
 @gb     lda mok                 ; a game: music if a tune is chosen
         beq @hp
         cmp #1
@@ -1634,9 +1673,8 @@ prepare lda opt_lines           ; a style: its patch and colours in the
 @mref   jsr pri                 ; (and why again: it was said when it
         word tx_mref            ; was read, a menu ago)
         jsr prwhyr
-        ldx #<tx_mref2
-        ldy #>tx_mref2
-        jmp prfail
+        jsr prsec
+        word tx_mref2
 @mu     inc muse
 @hp     jsr hpready             ; the module in the pool
         bcc @t
@@ -1702,35 +1740,40 @@ hpready lda opt_show
 @ok     clc
 @x      rts
 
-; hpread  the module read again (gdev/gnlen)
-hpread  lda gdev
-        ldx #<gnlen
-        ldy #>gnlen
-        jsr setfn
-        jmp ldgame
-
-; setfn  fdev a, fnlen/fname from the length and name at x/y
-setfn   sta fdev
-        stx p3
-        sty p3+1
-        ldy #0
-        lda (p3),y
-        sta fnlen
-@c      iny
-        lda (p3),y
-        sta fname-1,y
-        cpy #16
-        bcc @c
+; hpread  the module read again (gdev/gnlen); if it isn't the file it
+; was, none (the choices made for it would be another's)
+;   out:  c set on an error (said)
+hpread  jsr getfn
+        word gdev
+        lda gsum
+        pha
+        lda gsum+1
+        pha
+        jsr ldgame
+        pla
+        tax
+        pla
+        bcs @x
+        eor gsum
+        bne @c
+        cpx gsum+1
+        beq @ok
+@c      jsr nomod
+        jsr prsec
+        word tx_short
+@ok     clc
+        rts
+@x      lda gok                 ; (some of it read, and an error)
+        bne @x2
+        jsr nomod
+@x2     sec
         rts
 
 ; tunechk  what any tune keeps to (c64model.tune_checks): out of the
 ; loader's memory and I/O, its workspace out of the loader's
 ;   out:  c set if not (said; with another module, or none, it may do:
 ;         not mrefuse, which has another tune chosen first)
-tunechk lda mload
-        sta mat
-        lda mload+1
-        sta mat+1
+tunechk jsr matmus
         jsr mlist
         ldx #0
         lda #<lmus
@@ -1799,16 +1842,9 @@ tunepart
         sta t0
         lda mload+1
         sta t1
-        lda mload
-        sta p1
-        lda #>mpool
-        sta p1+1
-        lda mlen
-        sta t2
-        lda mlen+1
-        sta t3
+        jsr musp1
         lda #0
-        jmp addpart
+        beq addpart
 
 ; ------------------------------------------------------------
 ; prgame  a module: the tune beside it (c64model.game_tune), placed
@@ -1976,10 +2012,7 @@ prgame  jsr gclaims             ; lmcl (a chain's second's too)
         sta t1
         jsr sp1
         word showbuf
-        lda #<showlen
-        sta t2
-        lda #>showlen
-        sta t3
+        jsr shlen
         lda #0
         jsr addpart
         lda npart
@@ -2183,10 +2216,7 @@ gpart   lda gpal,x
 ; as the program does, so it shows them as they come
 ; ------------------------------------------------------------
 ; drawq  gdraw 1 if the module is such a picture
-drawq   lda gppl
-        sta p1
-        lda gpph
-        sta p1+1
+drawq   jsr mainp1
         ldx #0
         lda gbord
         and #$40
@@ -2338,10 +2368,7 @@ toclaim jsr sldst
 musclaim
         lda muse
         beq @x
-        lda mload
-        sta mat
-        lda mload+1
-        sta mat+1
+        jsr matmus
         jsr mlist
         jsr slsrc
         word lmus
@@ -2365,7 +2392,7 @@ mfields ldx #0
         lda mflg
         sta hdrmus+8
         rts
-hdrmus  byte 0,0,0,0,0,0,0,0,0
+hdrmus  = dsbuf+40             
 
 ; ------------------------------------------------------------
 ; prshow  the show module, for the tune alone: the tune placed, the
@@ -2402,10 +2429,7 @@ shbuild jsr sp1                 ; the module, moved
         sta p2
         lda #>pl_show
         sta p2+1
-        lda #<showlen
-        sta t2
-        lda #>showlen
-        sta t3
+        jsr shlen
         jsr copyn
         lda sbase+1
         sec
@@ -2456,10 +2480,7 @@ shpart  lda sbase
         sta t1
         jsr sp1
         word showbuf
-        lda #<showlen
-        sta t2
-        lda #>showlen
-        sta t3
+        jsr shlen
         lda #0
         jsr addpart
         lda #0                  ; the claims: the module's, the tune's
@@ -2509,10 +2530,7 @@ toshow  lda hpool
         sta p2
         lda #>showtmp
         sta p2+1
-        lda #<showlen
-        sta t2
-        lda #>showlen
-        sta t3
+        jsr shlen
         ldy #0
 @l      lda (p2),y
         jsr hput3

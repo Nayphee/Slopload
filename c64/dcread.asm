@@ -96,8 +96,7 @@ capoff  sei
         lda #0
         sta $dd0e
         sta $d020
-        lda #$ff
-        sta $dc00
+        jsr keyup               ; (RUN/STOP let go)
         lda $d011
         ora #$10
         sta $d011

@@ -32,7 +32,7 @@ mlate   byte 0                  ; ... the tune starting with its second (opt_lat
 bdev    byte 8
 bnlen   byte 0                  ; its file's name
 bname   byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-gblkn   = gorig+9-gnp           ; a module's fields, as ldgame leaves them
+gblkn   = gorig+11-gnp          ; a module's fields, as ldgame leaves them
 bsave   = $cfc2                 ; (past the KERNAL header; gblkn bytes)
 bnp     = bsave                 ; (the second's: gnp, gpal ... as the first's)
 bpal    = bsave+gpal-gnp
@@ -47,6 +47,7 @@ bbord   = bsave+gbord-gnp
 bentry  = bsave+gentry-gnp
 brel    = bsave+grel-gnp
 brln    = bsave+grln-gnp
+bsum    = bsave+gsum-gnp
                                 ; (bhdr, its header, and lbcl, its claims:
                                 ; setup.asm's lists)
 nchain  = bsave+gblkn           ; its parts' bytes (after bsave, from $cfc2)
@@ -75,7 +76,8 @@ gswap   ldx #gblkn-1
 ; read into the high pool and checked as the first was (ldgame), its
 ; fields, header and claims kept, the first's put back; refused if the
 ; two share memory; 0: none (bok 0)
-;   out:  bok
+;   out:  bok; with nothing chosen (return alone, a name that isn't
+;         there) back to the menu, past asecond
 ; ------------------------------------------------------------
 athen   lda bdev
         ldx #<sfx_lm
@@ -87,38 +89,38 @@ athen   lda bdev
         lda #0
         sta bok
         sta chmv
-@kp     rts
-@rd     lda #0                  ; (a new second: the old one gone)
-        sta bok
-        sta chmv
-        jsr pri
+        rts
+@rd     jsr pri
         word tx_reading
-        lda fdev                ; its file
-        sta bdev
-        ldx #16
-@n      lda fnlen,x
-        sta bnlen,x
-        dex
-        bpl @n
         lda hpool               ; (the first moved for a tape before: read
         cmp #2                  ; again, as it is)
         bne @f
+        jsr putfn
+        word tmpfn
         jsr hpread
-        bcc @f
-@x0     rts
+        bcs @x0
+        jsr getfn
+        word tmpfn
 @f      jsr gswap               ; (the first's fields aside)
-        lda bdev
-        ldx #<bnlen
-        ldy #>bnlen
-        jsr setfn
         jsr ldgame
-        ldx #1                  ; (the first stays chosen, whatever the second)
-        stx gok
-        dex                     ; (the pool: not the first any more)
-        stx hpool
+        ldx gok                 ; (0 with c set: read, and it won't do)
+        lda #1                  ; (the first stays chosen, whatever the second)
+        sta gok
+        lda #0                  ; (the pool: not the first any more)
+        sta hpool
         bcc @rk
+        txa
+        bne @nr                 ; (nothing of it read: the one before stays)
+        jsr nosec
         jmp @back
-@rk     jsr gswap               ; the first's back, the second's kept
+@nr     jsr gswap
+@kp     pla                     ; (nothing chosen: nothing asked again either,
+        pla                     ; asecond's askopt would put the options at 1)
+@x0     rts
+@rk     jsr nosec
+        jsr putfn
+        word bdev
+        jsr gswap               ; the first's back, the second's kept
         jsr chfit               ; apart, or one a bank down?
         bcs @x0
         lda chmv
@@ -148,14 +150,12 @@ athen   lda bdev
         tax
         pla
         jsr prhex4
-        lda #' '
-        jsr chrout
+        jsr prsp
         ldx t6
         inx
         cpx bnp
         bcc @p
-        lda #13
-        jsr chrout
+        jsr prcr
         ldx #<tx_mv             ; (which moved)
         ldy #>tx_mv
         lda chmv
@@ -174,12 +174,12 @@ athen   lda bdev
         lda #0
         ldx stto
         jsr prhex4
-        ldx #<tx_stg2
-        ldy #>tx_stg2
-        jmp print
+        jsr pri
+        word tx_stg2
+        rts
 @back   jsr gswap
 @x      rts
-tx_then text "then a module, parts at ",0
+tx_then text "then one at ",0
 tx_bshare text "the two modules share memory, even",13
         text "with one a vic bank lower",13,0
 
@@ -362,31 +362,7 @@ chprogs lda chainon
         lda bsrc,x
         cmp #3
         bne @n
-        stx t7
-        lda #0                  ; done * 256 / it
-        sta n24
-        lda done
-        sta n24+1
-        lda done+1
-        sta n24+2
-        lda #0
-        sta n24+3
-        jsr divtot
-        ldx t7
-        lda q24+1
-        ora q24+2
-        beq @q
-        lda #255
-        bne @p
-@q      lda q24
-@p      sta bprog,x
-        lda done
-        clc
-        adc bll,x
-        sta done
-        lda done+1
-        adc blh,x
-        sta done+1
+        jsr prog1
 @n      inx
         bne @b
 @st     jsr stepcal
@@ -418,6 +394,10 @@ readb   ldx blk
 @o      jsr clrchn
         ldx #5
         jsr chkin
+        bcc @sk
+        jsr bclose
+        lda bdev                ; (its drive gone)
+        jmp drgone
 @sk     ldx blk                 ; on to the block
         lda bpos
         cmp bpl,x
@@ -426,13 +406,11 @@ readb   ldx blk
         cmp bph,x
         beq @rd
 @s      jsr rdbr
-        bcs @err
+        bcs @er
         jsr @inc
         jmp @sk
-@rd     lda bll,x
-        sta t2
-        lda blh,x
-        sta t3
+@er     jmp @err
+@rd     jsr blklen
 @r      lda t2
         ora t3
         beq @ok
@@ -467,14 +445,17 @@ readb   ldx blk
         and #f_chain
         beq @k
         jsr bclose
+        lda fsum                ; the file it was?
+        eor bsum
+        bne @chg
+        lda fsum+1
+        eor bsum+1
+        bne @chg
 @k      clc
         rts
 @err    jsr clrchn
         jsr bclose
-        jsr pri
-        word tx_short
-        sec
-        rts
+@chg    jmp rdfail
 @inc    inc bpos
         bne @i
         inc bpos+1
@@ -494,9 +475,13 @@ rdb     lda bopen
         bne @e
         inc bopen
 @ok     pla
+        pha
+        jsr sumb
+        pla
         clc
         rts
 @e      pla
+        inc rderr
 @end    sec
         rts
 
@@ -509,14 +494,16 @@ bopenf  lda #5
         lda bnlen
         ldx #<bname
         ldy #>bname
-        jsr setnam
-        jsr open
+        jsr opnam
         lda bdev
         jsr dstat
         bcs @bad
         lda #1
         sta bopen
         lda #0
+        sta rderr
+        sta fsum
+        sta fsum+1
         sta bpos
         sta bpos+1
         jsr rlnew               ; (its relocations from the start)
@@ -525,9 +512,7 @@ bopenf  lda #5
 @bad    lda #1
         sta bopen
         jsr bclose
-        jsr prstat
-        sec
-        rts
+        jmp drsay
 
 ; bclose  ... closed, if open
 bclose  lda bopen
@@ -628,13 +613,12 @@ chfit   lda #0
         inc chmv
 @ok2    clc
         rts
-@ref    ldx #<tx_bshare
-        ldy #>tx_bshare
-        jmp prfail
+@ref    jsr prsec
+        word tx_bshare
 tx_mv   text "the first ",0
 tx_mvi  text "it ",0
 tx_mv2  text "goes a vic bank lower",13,0
-tx_stg  text "its screen waits at ",0
+tx_stg  text "its screen at ",0
 tx_stg2 text " till the switch",13,0
 
 ; bclaim  lbcl: the second's claims (gclaims')
@@ -719,10 +703,7 @@ gmove   lda grel
         bne @pt
 @bk     jsr rget3               ; the bank bytes: n, then their places
         sta t7
-        lda gppl
-        sta p1
-        lda gpph
-        sta p1+1
+        jsr mainp1
 @b      lda t7
         beq @x
         jsr rget3
@@ -797,16 +778,7 @@ blmove  jsr sp1
         sta t2
         lda brln+1
         sta t3
-        php
-        sei
-        lda #$34
-        sta $01
-        jsr copyn
-        lda #$36
-        sta $01
-        plp
-        clc
-        rts
+        jmp copyram
 
 ; rlnew  the second's relocations from its start (its file opened):
 ; rnext the place in its file of the first byte to move ($ffff: none)

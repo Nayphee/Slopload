@@ -17,7 +17,13 @@
 260 o$=left$(o$,13)+".lm"
 270 d$=mid$(str$(pd(0)),2):print"drive for the module [";d$;:input"]";d$
 280 od=val(d$):if od<8 or od>30 then 270
-290 print"the module's name [";o$;:input"]";o$
+282 open 15,od,15:poke 144,0:close 15
+284 if st<0 then print"no drive there":goto 270
+290 n$=o$:print"the module's name [";o$;:input"]";n$:gosub 1150:if x then 290
+292 for k=0 to np-1:if n$=f$(k) and od=pd(k) then x=1
+294 if n$=l$(k) and od=qd(k) then x=1
+296 next:if x then print"it reads that program: another name":goto 290
+298 o$=n$
 300 rem each part read: its length counted, the two builds compared
 310 for k=0 to np-1:print"reading ";f$(k):t=0:e$=f$(k):open 15,pd(k),15
 320 open 2,pd(k),2,e$+",p,r":input#15,e,m$,x,y:if e>19 then 1130
@@ -46,8 +52,11 @@
 550 m$="it can't be read to its end":if st<>64 then 1130
 560 close 2:close 3:close 14:close 15:pn(k)=n+1:if rl then g%(ng)=0:ng=ng+1
 562 m$="it can't load there":if a=0 or a+n>65535 then 1130
-564 if k=0 then 570
-566 for i=0 to k-1:m$="in the same memory as "+f$(i)
+563 if k then 567
+564 m$="it must end by $fffa (its header's +10)":c=ha(10)+256*ha(11)
+565 if c=0 or c>65530 or a+n>65529 then 1130
+566 goto 570
+567 for i=0 to k-1:m$="in the same memory as "+f$(i)
 568 if a+n>=pa(i) and a<pa(i)+pn(i) then 1130
 569 next
 570 next k:if rl=0 then 670
@@ -84,9 +93,14 @@
 880 d$=mid$(str$(dd),2):print q$;" [";d$;:input"]";d$:d=val(d$)
 890 if d=0 then return
 900 if d<8 or d>30 then 880
+902 rem (is it there? a close without a drive says so in st, and stops nothing)
+904 open 15,d,15:poke 144,0:close 15
+906 if st<0 then print"no drive there":goto 880
 910 n$="":input"its file name ($: files)";n$:if n$="" then 910
-920 if n$<>"$" then return
-930 open 15,d,15:open 1,d,0,"$":input#15,e,m$,x,y:if e>19 then print m$:goto 990
+920 if n$<>"$" then gosub 1150:if x then 910
+922 if n$<>"$" then return
+930 open 15,d,15:open 1,d,0,"$":input#15,e,m$,x,y
+935 if e>19 then print m$:goto 990
 940 get#1,x$,x$
 950 get#1,x$,x$:if st then 990
 960 get#1,x$,y$:print asc(x$+z$)+256*asc(y$+z$);
@@ -104,7 +118,13 @@
 1080 if q>254 then g%(ng)=255:ng=ng+1:q=q-254:goto 1080
 1090 g%(ng)=q:ng=ng+1:return
 1100 print#4,chr$(v-256*int(v/256));chr$(int(v/256));:return
-1110 hx$="":for j=1 to 4:u=int(v/16):hx$=mid$(h$,v-u*16+1,1)+hx$:v=u:next:return
+1110 hx$="":for j=1 to 4:u=int(v/16):hx$=mid$(h$,v-u*16+1,1)+hx$:v=u:next
+1112 return
 1120 rem e$ and m$ said, and every file closed: the drives' own channels last
 1130 print e$:if m$<>"" then print m$
 1140 close 1:close 2:close 3:close 4:close 14:close 15:end
+1150 rem a name: x set (said) if a drive would take it for more than one
+1160 i=asc(n$+"@"):x=len(n$)>16 or i=35 or i=36 or i=64:for i=1 to len(n$)
+1170 for j=1 to 5:if mid$(n$,i,1)=mid$("*?,:=",j,1) then x=1
+1180 next:next:if x then print"a name: 16 at most, none of * ? , : ="
+1190 return

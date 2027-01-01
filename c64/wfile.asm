@@ -3,9 +3,14 @@
 ; drive: for PETSCII-LM (a .pet to a .lm) and SID-SLM (a .sid to a .slm)
 ;
 ;   wname    outname: prgname with its ending (wold, 4 characters: ".pet")
-;            changed to wnew's (its length, then the ending); the question
-;            at x/y asked with that as the default; wnew added to an
-;            answer without it, where there's room
+;            changed to wnew's (its length, then the ending), without what
+;            a file's name can't have; the question at x/y asked with that
+;            as the default; wnew added to an answer without it, where
+;            there's room; asked again for a name that can't be one
+;   nmchk    outname looked at: c set (said) if the drive would take it
+;            for something else. "a,b" is a file a and a type b: with an
+;            a on the disk it opened that, to read, and what was written
+;            went nowhere, with no error
 ;   wcreate  outname opened for writing as lfn 3, asked before replacing
 ;            a file: c set if not (said)
 ;   wclose   lfn 3 closed and the drive's status read: c set if it failed
@@ -14,7 +19,7 @@
 ;   prout    outname, in quotes
 ;
 ; The includer: wold, wnew, the texts tx_ask ("]? "), and io.asm (dstat,
-; prstat, readline, print); zero page t4, t6, p1 (2), cnt (2).
+; prstat, readline, print); zero page t4, t5, t6, p1 (2), cnt (2).
 ; ------------------------------------------------------------
 
 outlen  byte 0                  ; the name written
@@ -23,8 +28,7 @@ cmdbuf  byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 ; "s0:" and the name
 
 wname   stx p1                  ; (the question)
         sty p1+1
-        ldx #0                  ; the default: the name less wold, + wnew
-        ldy prglen
+@ask    ldy prglen              ; the default: the name less wold, + wnew
         cpy #5
         bcc @cp
         lda prgname-4,y
@@ -43,20 +47,31 @@ wname   stx p1                  ; (the question)
         dey
         dey
         dey
-@cp     sty t4                  ; (16 less the ending at most)
-        lda #16
-        sec
-        sbc wnew
-        cmp t4
-        bcs @c1
-        sta t4
+@cp     sty t4
+        ldx #0
+        stx t5                  ; (the next place in outname)
 @c1     cpx t4
         bcs @ext
         lda prgname,x
-        sta outname,x
         inx
-        bne @c1
-@ext    ldy #0
+        cmp #':'                ; (before one: the drive's number)
+        bne @c2
+        lda #0
+        sta t5
+        beq @c1
+@c2     ldy #5                  ; (a pattern's * and ?: left out)
+        jsr badchr
+        beq @c1
+        ldy t5
+        sta outname,y
+        inc t5
+        lda t5                  ; (16 less the ending at most)
+        clc
+        adc wnew
+        cmp #16
+        bcc @c1
+@ext    ldx t5
+        ldy #0
 @e      lda wnew+1,y
         sta outname,x
         inx
@@ -91,7 +106,10 @@ wname   stx p1                  ; (the question)
         bne @add0
         dey
         bne @q
-@x      rts
+@x      jsr nmchk
+        bcc @y
+        jmp @ask
+@y      rts
 @add0   ldx outlen
 @add    txa                     ; no: added (if there's room)
         clc
@@ -106,7 +124,37 @@ wname   stx p1                  ; (the question)
         cpy wnew
         bcc @a
         stx outlen
+        bcs @x                  ; (always)
+
+; nmchk  outname: c set (said) if it has a character that is the drive's
+; own, or starts with one ($ a directory, # a buffer, @ replace)
+;   uses: a, x, y
+nmchk   ldx #0
+        ldy #8                  ; (its first: $, # and @ too)
+@l      lda outname,x
+        jsr badchr
+        beq @no
+        ldy #5
+        inx
+        cpx outlen
+        bcc @l
+        clc
         rts
+@no     ldx #<tx_badnm
+        ldy #>tx_badnm
+        jsr print
+        sec
+        rts
+
+; badchr  a one of badcs' first y + 1: z set
+;   uses: y (keeps a, x)
+badchr  cmp badcs,y
+        beq @x
+        dey
+        bpl badchr
+@x      rts
+badcs   byte 34
+        text "*,:=?$#@"
 
 ; wcreate  outname for writing (lfn 3); if it's there, asked first
 wcreate jsr wopen
@@ -143,7 +191,8 @@ wcreate jsr wopen
         sec
 @x      rts
 
-; wclose  the file closed, its status: written (said), or c set
+; wclose  the file closed, its status: written (said), or c set (said,
+; and what there is of the file scratched)
 wclose  jsr clrchn
         lda #3
         jsr close
@@ -153,6 +202,7 @@ wclose  jsr clrchn
         jsr prstat
         lda #13
         jsr chrout
+        jsr scratch             ; (what there is of it, cut short: a full disk)
         sec
         rts
 @ok     ldx #<tx_wrote
@@ -262,3 +312,4 @@ q_repl  text " is there: replace it (y/n)? ",0
 tx_wrote text "written: ",0
 tx_pw   text ",p,w"
 tx_s0   text "s0:"
+tx_badnm text "not in a file's name: * , : = ? ",34,13,"(nor $ # @ at its start)",13,0

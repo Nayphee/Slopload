@@ -188,16 +188,10 @@ wleave  sei
         lda $01                 ; the motor off
         ora #$20
         sta $01
-@up     lda $dc01               ; the key let go (the menu would take it)
-        cmp #$ff
-        bne @up
-        lda #$ff
-        sta $dc00
+        jsr keyup               ; the key let go (the menu would take it)
         lda #$81
         sta $dc0d
         cli
-        lda #0
-        sta $c6
         clc
         rts
 

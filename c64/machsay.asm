@@ -24,9 +24,8 @@ prmach  ldx cpu
         jsr print
         lda xkind
         beq @x
-        ldx #<tx_with
-        ldy #>tx_with
-        jsr print
+        jsr pri
+        word tx_with
         jmp prxmem
 @x      rts
 cpunl   byte <tx_c64,<tx_c128,<tx_scpu,<tx_u64
@@ -56,10 +55,9 @@ prxmem  lda xkind
         lsr a
         lsr a
         ldx #0
-        jsr prdec16
-        ldx #<tx_mreu
-        ldy #>tx_mreu
-        jmp print
+        jsr prdtx
+        word tx_mreu
+        rts
 @kb     lda reubanks            ; banks x 64
         sta t0
         lda #0
@@ -70,10 +68,9 @@ prxmem  lda xkind
         bne @m
         tax
         lda t0
-        jsr prdec16
-        ldx #<tx_kreu
-        ldy #>tx_kreu
-        jmp print
+        jsr prdtx
+        word tx_kreu
+        rts
 @sr     jsr srpages             ; pages / 4
         lsr t1
         ror t0
@@ -81,10 +78,9 @@ prxmem  lda xkind
         ror t0
         lda t0
         ldx t1
-        jsr prdec16
-        ldx #<tx_ksr
-        ldy #>tx_ksr
-        jmp print
+        jsr prdtx
+        word tx_ksr
+        rts
 tx_kreu text " kb reu",0
 tx_mreu text " mb reu",0
 tx_ksr  text " kb superram",0

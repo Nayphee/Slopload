@@ -89,6 +89,7 @@ fmap = $4100                    ; each character's code in the module (256)
         incasm "disk.asm"       ; ($ and @: a drive's files and commands)
 prch = chrout                   ; (print's character: no words packed here)
         incasm "wfile.asm"
+        incasm "swap.asm"
 
 ; ---- io.asm's variables ----
 inlen   byte 0
@@ -135,6 +136,8 @@ main    lda #<rtiv              ; restore: nothing (the nmi vector)
         sta $0318
         lda #>rtiv
         sta $0319
+        lda #$80                ; c= and shift don't change the case
+        sta $0291
         lda #24                 ; the settings at the start (zero page)
         sta srow
         lda #$ff
@@ -246,6 +249,8 @@ diskkey lda inlen
         rts
 
 quit    jsr print
+        lda #0                  ; c= and shift change the case again
+        sta $0291
         lda #$37
         sta $01
         sei                     ; (RESTOR writes $0314/$0315 a byte at a time)
@@ -258,7 +263,9 @@ quit    jsr print
 rtiv    rti
 
 ; look  the screen cleared, its colours and character set the tool's
-look    lda #0
+look    jsr dark                ; (off while it changes: swap.asm)
+        jsr bottom
+        lda #0
         sta $d020
         sta $d021
         lda #$15
@@ -266,7 +273,8 @@ look    lda #0
         lda #5
         sta 646
         lda #147
-        jmp chrout
+        jsr chrout
+        jmp lit
 
 ; ------------------------------------------------------------
 ; mdraw  the screen cleared, the menu: the title (rows 0-1), lines 1-7
@@ -309,7 +317,7 @@ mdraw   jsr look
         inx
         cpx msgn
         bcs @m2
-        cpx #28
+        cpx #27                 ; (columns 12 to 38)
         bcc @ml
 @m2     jsr used                ; 3 row (grey with no message)
         lda #3
@@ -559,6 +567,7 @@ afont   lda fdev
         rts
 @nm     ldx ddev
         stx fdev
+        lda inlen               ; (a is a name of one character itself)
         sta fnlen
         tax
 @c      dex
@@ -691,10 +700,11 @@ cntok   lda crow
 ; its row (from column 1: column 0 is the background's) in the row's
 ; colours, the rows next to it cleared; a key goes back
 ashow   jsr needscr
-        bcs @x
-        jsr drawscr
+        bcc @go
+        rts
+@go     jsr drawscr
         lda msgn
-        beq @k
+        beq @d
         ldx srow                ; the rows next to it, cleared where
         beq @b                  ; they aren't empty
         dex
@@ -754,10 +764,11 @@ ashow   jsr needscr
         tax
         cpy #39
         bcc @c
+@d      jsr drawset
 @k      jsr getin
         beq @k
         clc
-@x      rts
+        rts
 
 ; shclr  row x of the screen shown cleared, if the module's isn't empty
 shclr   stx rcl
@@ -917,7 +928,7 @@ colrow  lda #<lmcol
 ; ------------------------------------------------------------
 ; ask  the drive and the .pet's name; the file read into the module
 ;   out:  c set if it can't be used (said); inlen 0: return alone,
-;         the screen there is kept
+;         the screen there is (if any) kept
 ; ------------------------------------------------------------
 ask     lda prgdev
         ldx #<q_drive
@@ -943,10 +954,8 @@ ask     lda prgdev
         bcs @name
         lda inlen
         bne @nm
-        lda pok                 ; return alone: the screen there is, kept
-        beq @name
-        clc
-        rts
+        clc                     ; return alone: the screen there is, kept
+        rts                     ; (or none, as before)
 @nm     ldx ddev
         stx prgdev
         sta prglen
@@ -1068,7 +1077,13 @@ rdpet   ldx #<tx_reading
         jsr print
         clc
         rts
-@short  ldx #<tx_short
+@short  jsr readst              ; (its end, or a read error?)
+        and #$bf
+        beq @end
+        ldx #<tx_rderr
+        ldy #>tx_rderr
+        bne @say
+@end    ldx #<tx_short
         ldy #>tx_short
         bne @say
 @size   ldx #<tx_size
@@ -1115,9 +1130,9 @@ blank   lda #0
         ldx #<q_bg
         ldy #>q_bg
         jsr asknum
-        bcc @c
-        lda #0
-@c      and #15
+        bcs blank
+        cmp #16
+        bcs blank
         sta lmset
         sta lmset+1
         lda #$f4                ; (upper case: the font at $1000)
@@ -1142,6 +1157,9 @@ blank   lda #0
         stx prglen              ; (no file)
         inx                     ; (inlen 1: a screen made, for ascreen)
         stx inlen
+        ldx #<tx_ok             ; (a key shows it: showit waits for one)
+        ldy #>tx_ok
+        jsr print
         clc
         rts
 q_bg    text "its background colour 0-15 [",0
@@ -1273,13 +1291,16 @@ showit
 @k0     jsr getin               ; a key: then the screen
         beq @k0
         jsr drawscr
+        jsr drawset
 @k      jsr getin
         beq @k
         rts
 
-; drawscr  the module's screen on the C64's: codes, colours, border,
-; background, case
-drawscr ldx #0
+; drawscr  the module's screen in the menu's place: its codes and colours,
+;          the screen off while they go in (swap.asm)
+; drawset  ... and shown: its border, background, case or font
+drawscr jsr dark
+        ldx #0
 @c      lda lmscr,x
         sta $0400,x
         lda lmscr+$100,x
@@ -1298,6 +1319,9 @@ drawscr ldx #0
         sta $dae8,x
         inx
         bne @c
+        rts
+
+drawset jsr bottom
         lda lmset
         sta $d020
         lda lmset+1
@@ -1310,7 +1334,7 @@ drawscr ldx #0
         bne @u
         lda #$17
 @u      sta $d018
-        rts
+        jmp lit
 
 ; ------------------------------------------------------------
 ; name  the module's name (the .pet's, ending .lm), and it written

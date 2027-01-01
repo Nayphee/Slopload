@@ -26,6 +26,7 @@ showbuf = $f800                 ; the show module, moved: in the high pool,
                                 ; is read again after)
 dnames  = $be00                 ; names listed: 16 x (length, 16 characters)
 dmax    = 16
+tmpfn   = dnames+17*dmax        ; (a file's name put aside: athen)
 
 fdev    byte 8                  ; fload's file: drive, name
 fnlen   byte 0
@@ -61,8 +62,7 @@ fload   lda #0
         lda fnlen
         ldx #<fname
         ldy #>fname
-        jsr setnam
-        jsr open
+        jsr opnam
         bcs @nodev
         lda fdev
         jsr dstat
@@ -103,27 +103,19 @@ fload   lda #0
         sec
         rts
 @bad    jsr fclose
-        jsr prstat
-        sec
-        rts
+        jmp drsay
 @rderr  jsr fclose
-        jsr pri
+        jsr prsec
         word tx_rderr
-        sec
-        rts
 @long   jsr fclose
         inc flong
         lda fmax+1              ; (a module: what fits)
         cmp #>hpmax
         beq @fin
-        jsr pri
+        jsr prsec
         word tx_long
-        sec
-        rts
-@empty  jsr pri
+@empty  jsr prsec
         word tx_empty
-        sec
-        rts
 fclose  jsr clrchn
         lda #4
         jmp close
@@ -193,8 +185,7 @@ dirlist stx dsuf
         lda #1
         ldx #<tx_dollar
         ldy #>tx_dollar
-        jsr setnam
-        jsr open
+        jsr opnam
         bcc @bq1
         jmp @nodev
 @bq1
@@ -260,24 +251,21 @@ dirlist stx dsuf
         cpy dnlen
         bcc @cp
         inc dnum
-        jmp @ln
+        bne @ln
 @end    jsr readst              ; (its end, or a read error in it?)
         and #$bf
         pha
         jsr fclose
         pla
         beq @ok
-        jsr pri
+        jsr prsec
         word tx_rderr
-        sec
-        rts
 @ok     clc
         rts
-@nodev  jsr fclose
-        jsr pri
-        word tx_nodev
-        sec
-        rts
+@nodev  jsr fclose              ; no drive, or no disk in it: what it says
+        lda fdev
+        jsr dstat
+        jmp drsay
 dsuf    word 0
 dname   = dnames-17             ; (the one being read: beside those listed)
 dnlen   = dname+16
@@ -350,13 +338,11 @@ dshow   lda #0
         cmp #10
         bcs @two
         pha
-        lda #' '
-        jsr chrout
+        jsr prsp
         pla
 @two    ldx #0
         jsr prdec16
-        lda #' '
-        jsr chrout
+        jsr prsp
         lda t2
         jsr dslot
         ldy #0
@@ -373,19 +359,16 @@ dshow   lda #0
         bne @nl
 @sp     cpy #16
         bcs @nx
-        lda #' '
-        jsr chrout
+        jsr prsp
         iny
         bne @sp
-@nl     lda #13
-        jsr chrout
+@nl     jsr prcr
 @nx     inc t2
         bne @n
 @x      lda t2
         and #1
         beq @r
-        lda #13
-        jsr chrout
+        jsr prcr
 @r      rts
 
 ; ------------------------------------------------------------
@@ -423,8 +406,7 @@ pickfile
 @nm     jsr pri
         word q_fname
 @in     lda #16
-        jsr readline
-        lda inlen
+        jsr rdln
         beq @no
         jsr innum               ; a number from the list?
         bcs @name

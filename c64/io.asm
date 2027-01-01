@@ -155,6 +155,8 @@ prsafe  cmp #' '
 ; empty: z set then)
 innum   lda #0
         sta t0
+        lda #$ff                ; (no digit yet)
+        sta t1
         ldx #0
         cpx inlen
         beq @e
@@ -182,7 +184,9 @@ innum   lda #0
         sta t0
 @s      inx
         bne @c
-@ok     lda t0
+@ok     lda t1                  ; (spaces alone: not one)
+        bmi @bad
+        lda t0
         clc
         ldx #1                  ; (z clear)
         rts

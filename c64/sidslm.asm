@@ -118,6 +118,7 @@ reusav  byte 0                  ; (machine.asm)
 
 ; ---- the tune (sidread.asm's) ----
 flen    word 0                  ; the file's length
+tkey    byte 0                  ; ... the chosen tune's (fkey)
 mok     byte 0                  ; 1: ready, 2: refused
 mwhy    byte 0                  ; why (a reason number)
 mwhya   word 0                  ; ... and the address in it
@@ -179,6 +180,8 @@ main    lda #<rtiv              ; restore: nothing (the nmi vector)
         sta $fffa,x             ; out, and RESTORE then went through them
         dex
         bpl @v
+        lda #$80                ; c= and shift don't change the case
+        sta $0291
         lda #$36                ; BASIC out (the trial puts this back)
         sta $01
         lda $ba                 ; the drive it was loaded from
@@ -223,6 +226,8 @@ menu    ldx #$ff
         ldx #<tx_bye
         ldy #>tx_bye
         jsr print
+        lda #0                  ; c= and shift change the case again
+        sta $0291
         lda #$37
         sta $01
         sei                     ; (RESTOR writes $0314/$0315 a byte at a time)
@@ -258,6 +263,8 @@ rtivs   word rtiv,rtiv,rtiv       ; (the RAM under the KERNAL's vectors)
 look    lda #0
         sta $d020
         sta $d021
+        lda #$15                ; (upper case and graphics)
+        sta $d018
         lda #5
         sta 646
         lda #147
@@ -560,6 +567,8 @@ anykey  sec                     ; (on a new line, unless at its start)
         jsr print
 @k      jsr getin
         beq @k
+        cmp #3                  ; (run/stop, still held from stopping a run:
+        beq @k                  ; what it says stays to be read)
         rts
 
 ; say  the text at x/y said: c set (a key, then the menu)
@@ -622,23 +631,18 @@ atune   lda fdrv
         bne @nm
         jsr dcmd
         jmp @name
-@nm     lda fdrv
-        sta prgdev
-        lda inlen
-        sta prglen
-        tax
-@c      dex
-        lda inbuf,x
-        sta prgname,x
-        txa
-        bne @c
+@nm     jsr swapn               ; its name and drive, the tune's before kept
         lda #0
-        sta tok
         sta stok
         jsr rdfile
-        bcc @rd
-        rts                     ; (said)
-@rd     lda #1
+        bcs @ro
+        lda prgdev
+        sta fdrv
+        jsr fkey                ; (the file's: atry)
+        sta tkey
+        lda #0
+        sta tok
+        lda #1
         sta stok
         jsr kind
         bcs @x
@@ -653,6 +657,34 @@ atune   lda fdrv
 @say    jsr print
         sec
 @x      rts
+@ro                             ; it can't be read (said): the tune before stays
+                                ; chosen, read again when it's wanted (stok); the
+                                ; drive asked for next is the one typed
+
+; swapn  inbuf's name and the drive fdrv, and prgname's and prgdev:
+; exchanged (atune's @ro runs on into it)
+;   out:  c set
+;   uses: a, x, y
+swapn   ldx #16                 ; (each length, then its 16 characters)
+@c      lda inlen,x
+        ldy prglen,x
+        sta prglen,x
+        tya
+        sta inlen,x
+        dex
+        bpl @c
+        lda fdrv
+        ldy prgdev
+        sta prgdev
+        sty fdrv
+        sec
+        rts
+
+; fkey  a = the length of the file read, as a byte (c clear): another file
+; by the same name (another disk) hardly ever has the same
+fkey    lda flen
+        adc flen+1
+        rts
 
 ; ------------------------------------------------------------
 ; kind  the file at stage: a PSID a .sid (sidhdr; its song the start
@@ -989,8 +1021,13 @@ atry    jsr needtune
 @t      lda stok
         bne @in
         jsr rdfile
-        bcc @in
-        rts
+        bcs @x
+        jsr fkey                ; the file it was? (its song and lines 2-6 are)
+        eor tkey
+        beq @in
+        lda #0
+        sta tok
+        jmp needtune            ; (choose it again)
 @in     lda #0                  ; (the trial takes the stage)
         sta stok
         sta mok
@@ -1180,7 +1217,7 @@ asknum  sta t5
 report  ldx #0                  ; its name
 @t      lda mtitle,x
         beq @te
-        jsr chrout
+        jsr prsafe
         inx
         cpx #32
         bcc @t
@@ -2294,7 +2331,7 @@ rsn6      text "too short for a tune",0
 rsn14     text "runs past $ffff",0
 rsn7      text "over 8 calls a frame",0
 rsn8      text "plays too slowly",0
-rst1      text "runs code outside it (rom?)",0
+rst1      text "runs code outside it",0
 rst2      text "switches i/o out",0
 rst3      text "writes a second sid",0
 rst4      text "loader's zero page",0
@@ -2307,7 +2344,7 @@ rst10     text "init never returns",0
 rst11     text "play never returns",0
 rst12     text "unsupported opcode",0
 rst13     text "too big to try",0
-rst14     text "writes i/o or the loader's",0
+rst14     text "writes i/o or the loader",0
 rst15     text "plays differently patched",0
 rst16     text "stopped (run/stop)",0
 rst17     text "crashes: a brk",0

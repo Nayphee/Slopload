@@ -90,6 +90,7 @@ lmbit = $e000                   ; the bitmap, then the sprites
         incasm "disk.asm"       ; ($ and @: a drive's files and commands)
 prch = chrout                   ; (print's character: no words packed here)
         incasm "wfile.asm"
+        incasm "swap.asm"
 
 ; ---- io.asm's and wfile.asm's variables ----
 inlen   byte 0
@@ -115,6 +116,7 @@ sname   byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 posset  byte 0                  ; 1: px, py set (else bottom right)
 px      word 0                  ; their top left on the picture
 py      byte 0
+nx      word 0                  ; (an x typed, until its y is)
 flen    byte 1                  ; the colours they flash through
 ftab    byte 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 fspd    byte 2                  ; frames a colour
@@ -144,6 +146,8 @@ main    lda #<rtiv              ; restore: nothing (the nmi vector)
         sta $0318
         lda #>rtiv
         sta $0319
+        lda #$80                ; c= and shift don't change the case
+        sta $0291
         lda #$36                ; the BASIC ROM out: its RAM for the files
         sta $01
         ldx #0                  ; a page of zeros
@@ -219,6 +223,8 @@ menu    ldx #$ff
 acts    word apic,aspr,apos,acols,aspeed,amc,abig,aend,adraw
 
 quit    jsr print
+        lda #0                  ; c= and shift change the case again
+        sta $0291
         lda #$37
         sta $01
         sei                     ; (RESTOR writes $0314/$0315 a byte at a time)
@@ -670,18 +676,19 @@ apic    ldx #<tx_fmts           ; the formats it reads
         ldx #<q_pdrive
         ldy #>q_pdrive
         jsr askfile
+        ldy #0
         ldx fnl
         beq @k0                 ; (return alone: kept, and its drive)
-        sta prgdev
         cpx #1
         bne @r
-        lda fnbuf
-        cmp #'-'                ; (- or drive 0: no picture to take)
+        ldx fnbuf
+        cpx #'-'
         bne @r
+        sty pok                 ; - or drive 0: none (the module's drive kept)
 @k0     clc
         rts
-@r      lda #0
-        sta pok
+@r      sta prgdev
+        sty pok
         lda #<pbuf
         sta p1
         lda #>pbuf
@@ -980,24 +987,38 @@ sizes   cmp #63
         rts
 
 ; apos  3: where the sprites go: their top left on the picture, x
-; (0-319) and y (0-199), inside it (checked on writing)
+; (0-319) and y (0-199), inside it (checked on writing); return alone at
+; x: where they were, at y: the y they had
 apos    jsr needspr
         bcs @x
-        ldx #<q_px
+@ax     ldx #<q_px
         ldy #>q_px
         jsr print
         lda #3
         jsr readline
+        lda inlen
+        beq @x0
         jsr indec16
-        bcs @x0
-        sta px
-        stx px+1
-        lda #0
+        bcs @ax
+        sta nx
+        stx nx+1
+        cpx #>320               ; (0-319)
+        bcc @ay
+        bne @ax
+        cmp #<320
+        bcs @ax
+@ay     lda py
         ldx #<q_py
         ldy #>q_py
         jsr asknum
-        bcs @x0
+        bcs @ay
+        cmp #200
+        bcs @ay
         sta py
+        lda nx
+        sta px
+        lda nx+1
+        sta px+1
         lda #1
         sta posset
 @x0     clc
@@ -1631,8 +1652,7 @@ ashow   jsr needpic
         jsr mkhead
         bcc @nh
         rts
-@nh     lda #0                  ; the screen off while the picture goes in
-        sta $d011
+@nh     jsr dark                ; the screen off while the picture goes in
         lda kbit                ; the bitmap
         sta p1
         lda kbit+1
@@ -1926,7 +1946,7 @@ q_pdrive text "drive with the picture [",0
 q_ddrive text "drive [",0
 q_sdrive text "drive with the sprites [",0
 tx_sprf text "one or two sprites, 64 bytes each (63",13,"will do; a .prg's address is skipped):",13
-        text "cassette.spr on this disk is one",13,0
+        text "cassette.spr (the assets disk) is one",13,0
 q_file  text "its file name ($: files, @: disk,",13,"return: keep it, -: none)? ",0
 q_px    text "x, 0-319 (its left on the picture)? ",0
 q_py    text "y, 0-199 [",0
