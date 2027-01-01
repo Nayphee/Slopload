@@ -141,7 +141,9 @@ class Expr:
         if not m: raise AsmError(f"bad expression '{self.s}'")
         if m.group(1): return int(m.group(1)[1:], 16)
         if m.group(2): return int(m.group(2)[1:], 2)
-        if m.group(3): return int(m.group(3))
+        if m.group(3):
+            if len(m.group(3).lstrip('0')) > 9: raise AsmError(f"a number too long: {m.group(3)[:9]}...")
+            return int(m.group(3))
         if m.group(4): return petscii(m.group(5))
         if m.group(6):
             name = m.group(6)
@@ -309,6 +311,7 @@ def assemble(src, illegal=False):
                         raise AsmError(f"undefined label in equate '{operand}'")
                     listing.append((n, None, b'', raw)); continue
                 if label:
+                    if pc is None: raise AsmError(f"the label '{label}' before the first *= has no address")
                     if label.startswith('@'): labels[scope + label] = pc
                     else: labels[label] = pc; scope = label
 

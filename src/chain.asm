@@ -11,9 +11,13 @@
 ;     called again;
 ;   - the progress begun again for the program (pt_step, the progress
 ;     a page: until now the second module's parts');
-;   - in the vertical blank the screen off, the sprites off and back to
-;     one size, in front, one colour; 40 columns and no fine scroll
-;     (what the core leaves a module's init: the screen off);
+;   - in the vertical blank the screen black, the sprites off and back
+;     to one size, in front, one colour; 40 columns and no fine scroll.
+;     (Black, not off as the core leaves it for a first module's init:
+;     $d011 = $7b, a mode the VIC shows as black whatever is in memory. A
+;     screen that is off is the border's colour all over, and with the
+;     loading lines on through the modules, -showstripes, they flashed
+;     across the whole picture until the second's first frame);
 ;   - the second's parts that stay below $c000 and were in the first's
 ;     memory (a screen at $bc00 for the C64's font, a font of its own),
 ;     loaded beside it while the first showed, copied to their place a
@@ -23,7 +27,7 @@
 ; told so (header +28 bit 4: the tool's), doesn't start it again.
 ;
 ; At chainat in the tape buffer: stage 1's header part ran here and is
-; done with once the core runs, and the core's exit stub ($0334-$0371)
+; done with once the core runs, and the core's exit stub ($0334-$0370)
 ; goes there only after the modules have stopped.
 ; ------------------------------------------------------------
         incasm "abi.asm"
@@ -63,12 +67,12 @@ cframe  lda ld_ev
         lda #0
         sta ld_progress
 @w      bit $d011               ; the vertical blank: line 251 on (the
-        bmi @vb                 ; screen off with no part of a frame torn)
+        bmi @vb                 ; screen black with no part of a frame torn)
         lda $d012
         cmp #251
         bcc @w
-@vb     lda #$0b
-        sta $d011
+@vb     lda #$7b                ; (on, and black: the loader's lines, where they
+        sta $d011               ; go on through the modules, stay in the border)
         lda #0
         sta $d015               ; the first's sprites off, as the KERNAL
         sta $d017               ; leaves them

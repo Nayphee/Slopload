@@ -19,8 +19,8 @@
 ;   9 bytes: lv_magic, the file's number, its address, its length (low,
 ;            then (length + 255) / 256), its key, a spare 0, a check (all
 ;            nine xor to lv_seed: never a block's header of the main
-;            load's, whose nine xor to $a5, nor that one of these)
-;   the data, a check byte (the data's xor)
+;            load's, whose nine xor to hseed, nor that one of these)
+;   the data, a check byte (as a block's: src/core.asm's b_data)
 ; A file before the one wanted is passed over. A tape error (a bad check
 ; byte, or a gap in the file: the tape stopped) or a file past the one
 ; wanted turns the border red (lverr) and
@@ -30,11 +30,13 @@
 ; What it uses, and how it leaves things:
 ;   - no zero page; its variables are its own bytes
 ;   - interrupts off while it runs (the i flag comes back as it was);
-;     RESTORE's or another NMI in a load spoils it (a tape error)
-;   - $01 comes back as it was, the motor off; under $d000-$dfff nothing
-;     can load (the i/o is in)
+;     RESTORE's NMI goes where it goes in the game: the KERNAL's handler,
+;     with the KERNAL in, comes back, too late for the tape (a tape error)
+;   - $01 comes back as it was, the motor off, whatever it was (all ram
+;     too); while it loads the ROMs are as the game has them, the i/o in,
+;     and under $d000-$dfff nothing can load
 ;   - the screen off while it loads: $d011 comes back as it was with bit 7
-;     clear, $d015 and $d020 as they were
+;     clear, $d015 and $d020 as they were, at the bottom of a frame
 ;   - CIA 2's timers and interrupt mask, and CIA 1's timer B, are the
 ;     loader's while it runs: stopped, CIA 2's interrupts off, when it
 ;     is back. CIA 1's timer A and mask are not touched (interrupts it
@@ -46,7 +48,7 @@ lvbase = $c000                  ; set by slopload.py (-levelsat)
 lvstripe = $8e                  ; stx $d020: the border's lines ($2c, bit: a flat border's tape)
 lverr = 2                       ; the border after an error (10 where red is the border's own)
 lv_magic = $a7
-lv_seed = $5a
+lv_seed = $96                   ; ($5a up to 1.0-rc29, whose check byte was the data's xor)
 
 *=lvbase
 level   php
@@ -57,9 +59,16 @@ level   php
         sta lvstr
         lda $01
         sta lvs01
+        and #3                  ; the i/o in, the motor on; the ROMs as the game
+        bne @io                 ; has them (the KERNAL in, RESTORE's nmi is its),
+        lda #1                  ; or neither ($34 or $30: all ram)
+@io     ora #$14
+        sta $01
         lda $d011
         and #$7f
         sta lvs11
+        and #$ef                ; the screen off (no bad lines) from the next
+        sta $d011               ; frame on, the rest of this one in its own mode
         lda $d015
         sta lvs15
         lda $d020
@@ -68,19 +77,14 @@ level   php
         sta $d015
         sta $dd05               ; cia 2's timers: the quantum, and the count of them
         sta $dd07
-        lda #$0b
-        sta $d011               ; screen off: no bad lines
         lda #$7f
+        sta $dc06               ; cia 1's timer b: the stopwatch ($ff7f)
         sta $dd0d               ; cia 2: no interrupts
         lda $dd0d
         lda #tb_start
         sta $dd06
-        lda #$7f                ; cia 1's timer b: the stopwatch ($ff7f)
-        sta $dc06
         lda #$ff
         sta $dc07
-        lda #$15                ; the i/o in, the rest ram; the motor on
-        sta $01
 
 ; ---- find a pilot, measure it, wait for the sync pulse (stage 1's) ----
 lvsync  lda #h_def-1
@@ -138,14 +142,14 @@ lvsync  lda #h_def-1
         sta lvdst+1
         lda lvhdr+3
         sta lvdst+2
-        lda #0
+        lda #chkseed
         sta lvchk
 @ld     jsr lvgetb
         bcc lvbad               ; a gap: the tape stopped in the file
         eor lvhdr+6
 lvdst   = *
         sta $ffff
-        eor lvchk
+        adc lvchk               ; (and 1: lvgetb leaves the carry set)
         sta lvchk
         inc lvdst+1
         bne @n
@@ -164,19 +168,21 @@ lvbad   lda #$2c                ; the lines off, the border the error's
         sta $d020
         jmp lvsync
 
-lvdone  lda lvs01               ; (tests stop here: the file is in)
-        ora #$20                ; the motor off
-        sta $01
-        lda #0
+lvdone  lda #0                  ; (tests stop here: the file is in)
         sta $dd0e
         sta $dd0f
         sta $dc0f
         lda lvs20
         sta $d020
+lvbot   bit $d011               ; the screen on at a frame's bottom (line 256
+        bpl lvbot               ; on): just above the picture, a frame of bars
         lda lvs15
         sta $d015
         lda lvs11
         sta $d011
+        lda lvs01               ; (last: the i/o may be out in it)
+        ora #$20                ; the motor off
+        sta $01
         ldx lvdst+1
         ldy lvdst+2
         plp

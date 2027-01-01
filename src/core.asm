@@ -9,12 +9,13 @@
 ; the interrupt reads the pulse class straight from timer b.
 ;
 ; Blocks:  pilot (class 0 pulses), sync (one class 3 pulse), then a
-; 9-byte header, a pad byte, the data, and an xor check byte:
+; 9-byte header, a pad byte, the data, and a check byte:
 ;   +0/1 load address   +2/3 length (lo, pages rounded up)
 ;   +4 xor key          +5 flags     +6 sequence number
 ;   +7 progress at block start      +8 header check
-; (header check: $a5 xor all 9 bytes = 0). The pad byte is thrown
-; away: the header's set-up may make its first edge late.
+; (header check: all 9 bytes xor to hseed). The pad byte is thrown
+; away: the header's set-up may make its first edge late. The check
+; byte: chkseed, and each byte of the data and 1 more, summed (b_data).
 ;
 ; Phases (foreground):
 ;   boot     border stripes, screen off, until a block flagged
@@ -210,7 +211,7 @@ pl_pilot
         lda #0
         sta hidx
         sta ld_pcount           ; speed tracking count: 0
-        lda #$a5
+        lda #hseed
         sta hchk
         lda #1
         sta ld_sr
@@ -261,9 +262,7 @@ b_head  ldx hidx
         cmp ld_seq
         beq @ok
         bcc plreset             ; a block already loaded: skip it
-@miss   lda ld_state            ; a later one: one was missed
-        ora #$40
-        jmp bst
+@miss   jmp bbad                ; a later one: one was missed
 @ok     lda hbuf
         sta bdst+1
         lda hbuf+1
@@ -279,6 +278,7 @@ b_head  ldx hidx
         sta ld_progress
         lda #0
         sta pfrac
+        lda #chkseed
         sta ld_chk
         lda hbuf+5              ; flags bits 4-5: pulse set m - 2,
         lsr a                   ; bit 6: prefix code
@@ -322,6 +322,12 @@ b_pad   lda #<b_data
         jmp irqx
 
 ; ---- data byte ----
+; Its check is a sum, not an xor (up to 1.0-rc29): an edge lost, or one
+; too many, moves every pulse after it by one, and in a block of one byte
+; repeated (a program's empty memory) each byte is then wrong by the same
+; bits: they went out of an xor in pairs, and the check byte moved along.
+; One such block in eight was taken for a good one. The carry is set
+; here: a byte is complete when its marker comes out (bcs, both decoders)
 b_data  eor ld_key
 bbank1  = *                     ; (bvc +2 when the block is clear of i/o:
         ldx #port_ram           ; v is clear here, so it skips the stx)
@@ -331,7 +337,7 @@ bdst    = *
 bbank2  = *
         ldx #port_io
         stx $01
-        eor ld_chk
+        adc ld_chk              ; (and 1: the carry)
         sta ld_chk
         inc bdst+1
         bne @np
@@ -361,10 +367,10 @@ cycle   = *                     ; -cycle: inc $d020 here (the tool's), the borde
 ; timer a's next underflow, within a quantum, takes it again, for one nmi
 ; to our rti (13 cycles) here, one at the sync and one at the header's end
 b_check cmp ld_chk
-        bne @bad
+        bne bbad
         lda #2
         bit $dd0d
-        bne @bad
+        bne bbad
         inc ld_seq
         lda hbuf+5
         ora ld_ev
@@ -372,7 +378,7 @@ b_check cmp ld_chk
         lda ld_state
         and #$bf                ; a good block clears an error
         jmp bst
-@bad    lda ld_state
+bbad    lda ld_state
         ora #$40
 bst     sta ld_state            ; the border the loader's (strph): a tape
         lda strph               ; error shown, or its end
@@ -400,11 +406,9 @@ hbuf    byte 0,0,0,0,0,0,0,0,0
 
 ; ------------------------------------------------------------
 ; cinit  set up the interrupt loader and run the phases
-;   in:   from stage 1, interrupts off, screen off, motor on
+;   in:   from stage 1, interrupts off, d clear, screen off, motor on
 ; ------------------------------------------------------------
-cinit   sei
-        cld
-        ldx #$ff
+cinit   ldx #$ff
         txs
         lda pt_strs             ; (bit 5: -showstripes, the border the
         sta ld_state            ; loader's all through)
@@ -439,9 +443,7 @@ cinit   sei
         lda #>nmi
         sta $fffb
         lda #h_def-1
-        sta $dd04
-        lda #$7f                ; the stopwatch counts from $ff7f: the
-        sta $dc06               ; high byte of 256h is then h rounded
+        sta $dd04               ; (the stopwatch's latch is stage 1's: $ff7f)
         lda #$90
         sta $dc0d               ; cia1 FLAG interrupt on
         lda $dc0d
@@ -501,6 +503,9 @@ cinit   sei
         lda pt_auto
         beq @gl
 gend    jsr g_stop
+gbot    bit $d011               ; at the frame's bottom (line 256 on): in the
+        bpl gbot                ; middle, the rest of a bitmap picture would
+                                ; show as characters
 gscr    lda #$0b                ; the screen off (slopload.py -screenon: $7b, on
         sta $d011               ; and black: the final phase's lines in the border)
         lda #0
@@ -567,6 +572,14 @@ x_vec   lda $fd30,x             ; also writes its table back onto
         bpl x_vec
         jsr s1ioi               ; ioinit, then the RESTORE lock off (stage 1's:
                                 ; its nmi vector the KERNAL's again by now)
+        jsr $fd90               ; the screen's page ($0288) and BASIC's first
+                                ; ($0282) as at power-on (the end of ramtas):
+                                ; a program before this one may have moved them
+        jsr $e51b               ; the screen cleared while it is still off: cint
+                                ; turns it on first, and the core is in it. (In
+                                ; cint, past its vic set-up)
+x_bot   bit $d011               ; on at a frame's bottom (line 256 on): just
+        bpl x_bot               ; above the picture, a frame of black bars
         jsr $ff81               ; cint
         jsr $e453               ; BASIC vectors
         jsr $e3bf               ; BASIC zero page
@@ -576,15 +589,12 @@ x_vt1   lda #$01                ; end of the program (the tool sets it)
         sta $2d
 x_vt2   lda #$08
         sta $2e
-x_run   lda #1                  ; 1: RUN, 0: jmp x_jmp (the tool)
-        beq x_port
-        cli
-        jsr $a659               ; CLR, text pointer to the start
-        jmp $a7ae               ; RUN
-x_port  lda #$37                ; $01 for the jump (the tool)
+x_port  lda #$37                ; $01 for the start (the tool)
         sta $01
 x_irq   cli                     ; or sei (the tool)
-x_jmp   jmp $0000
+x_run   jsr $a659               ; CLR, text pointer to the start; for a machine
+                                ; code start a bit $a659 (the tool)
+x_jmp   jmp $a7ae               ; RUN, or that start (the tool)
 xstubend
 
 ; ------------------------------------------------------------

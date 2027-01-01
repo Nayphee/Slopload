@@ -63,6 +63,8 @@ def seams(pu):
 
 
 def main(argv):
+    import fileguard
+    fileguard.printable()
     if len(argv) != 1 or argv[0].lower() in ('-h', '-help', '--help'):
         print(__doc__)
         return 0 if argv and argv[0].lower() in ('-h', '-help', '--help') else 1
@@ -72,7 +74,6 @@ def main(argv):
     try:
         pu = T.tap_either(argv[0])
     except (OSError, ValueError) as ex:         # not a .tap, or one that can't be read
-        import fileguard
         print(f"seamcheck: {fileguard.said(ex)}", file=sys.stderr)
         return 1
     found = seams(pu)

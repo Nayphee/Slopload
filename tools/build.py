@@ -346,12 +346,11 @@ def build_modules():
         # ($8000, not $c000) and compared, the bytes that differ its
         # relocations (each a high byte, $40 apart); written after its parts,
         # and its header's +27 bit 7 set. A part below $c000 (a ROM-font
-        # screen at $bc00) stays, assembled lower only to keep the order
+        # screen at $bc00) stays, assembled lower only to keep the order:
+        # under a main part at $8000 too, so at $7c00
         if g != 'show':
             text = open(src).read()
-            lower = ({'petbase': PETSCII_LOWER, 'lowat': PETSCII_LOWER - 0x400} if g == 'petscii'
-                     else {'mb': 0x8000, **({'lowat': 0x9c00} if re.search(r'(?m)^lowat\s*=', text) else {})}
-                     if re.search(r'(?m)^mb\s*=', text) else None)
+            lower = lower_bases(g, text)
             if lower is None:
                 print(f"  {g}: no 'mb =' (its bank's base): it can't be moved for a chain (MODULES.md)")
             else:
@@ -407,6 +406,17 @@ def build_modules():
     build_screens(gdir)
 
 
+def lower_bases(g, text):
+    """what a module's source is assembled with a bank lower, or None (no
+    'mb =' in it): its bank's base, and where a screen below $c000 goes so
+    that it still comes before the main part"""
+    if g == 'petscii':
+        return {'petbase': PETSCII_LOWER, 'lowat': PETSCII_LOWER - 0x400}
+    if not re.search(r'(?m)^mb\s*=', text):
+        return None
+    return {'mb': 0x8000, **({'lowat': 0x7c00} if re.search(r'(?m)^lowat\s*=', text) else {})}
+
+
 def build_screens(gdir):
     """a module that is a PETSCII screen: modules/NAME/NAME.pet (and no
     NAME.asm) is made PETSCII-Load with that screen, as tools/petscii.py
@@ -424,7 +434,10 @@ def build_screens(gdir):
         if not os.path.exists(pet) or os.path.exists(os.path.join(gdir, g, g + '.asm')):
             continue
         optf = os.path.join(gdir, g, g + '.opt')
-        opt, rest = P.parse(shlex.split(open(optf).read()) if os.path.exists(optf) else [])
+        try:
+            opt, rest = P.parse(shlex.split(open(optf).read()) if os.path.exists(optf) else [])
+        except (P.Bad, ValueError) as ex:           # (ValueError: a quotation left open)
+            raise SystemExit(f"{optf}: {ex}")
         if rest:
             raise SystemExit(f"{optf}: {' '.join(rest)}: not an option of tools/petscii.py")
         try:

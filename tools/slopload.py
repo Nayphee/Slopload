@@ -151,7 +151,8 @@ Options (only the ones that differ from the defaults are needed):
                      Cassette: 0, faster only after -calibrate shows the
                      deck carries it. No tape (VICE, Ultimate, TAPuino,
                      CD, MP3 at 192 kbit/s or more, PC playback): 13.
-  -bootspeed N       speed for the screen-off parts (default: as -speed)
+  -bootspeed N       speed for the loader's own parts, the screen off (default:
+                     as -speed). The program loads at -speed, module or none
   -start ADDR        start with JMP ADDR (default: RUN, for programs at $0801)
   -status VAL        $01 value for -start (default 0x37)
   -stripes STYLE     the border's loading lines: rainbow (default), a
@@ -179,7 +180,7 @@ Options (only the ones that differ from the defaults are needed):
                      first file), JSR ADDR; back with the file in memory,
                      the carry clear, X/Y the address after its last byte
   -leader N          KERNAL leader pulses before the header (default 27136;
-                     256 to 1000000)
+                     2000 to 1000000)
   -align SECONDS     an alignment section first on the tape (10 to 600
                      seconds): a small program at the slowest speed, then
                      the tape's own tightest pulses for that long. The
@@ -189,7 +190,9 @@ Options (only the ones that differ from the defaults are needed):
   -precomp FILE      write the pulses against what a real deck was measured
                      to do to them (FILE from -analyse ... -out FILE)
   -hires             exact cycle counts in the .tap (finer than 8 cycles)
-  -nomotor           for players the C64 can't stop (CD, MP3, a PC): when
+  -nomotor           for players the C64 can't stop (CD, MP3, a PC): 15 s
+                     of leader after the header, which plays on while the
+                     KERNAL waits at FOUND with its motor off; and when
                      part of the program loads after the module, the
                      module ends as soon as the rest has loaded (the loader
                      cuts it off), instead of stopping the motor while the
@@ -271,6 +274,11 @@ except OSError:
 # so the speeds below it are speed 0 there.
 SPEED_MIN, SPEED_MAX = -12, 13
 SPEEDS = range(SPEED_MIN, SPEED_MAX + 1)
+LEADER_MIN = 2000               # its least: the KERNAL listens 0.33 s after it starts the motor (870 pulses gone), and
+#                                 a deck takes up to half a second to its speed
+PLAYER_GAP = 0x9800             # -nomotor: the leader before the loader's block, 15.2 s. After FOUND the KERNAL waits
+#                                 for a key 512 to 768 jiffies (8.5 to 12.8 s) with the motor off, then 0.33 s: a player
+#                                 that can't be stopped plays on all that time, and the block would be gone
 LEADER_MAX = 1_000_000          # -leader's most: 6.5 minutes of it (the standard leader is 27,136 pulses)
 
 
@@ -560,6 +568,9 @@ def check_given(o, mode, out=None):
             raise Fail("-out goes with -analyse (the deck file it writes)")
         if k == 'jitter':
             raise Fail("-jitter goes with -analyse or -calibrate")
+        if mode == 'tapeside' and k == 'nomotor':
+            raise Fail("-tapeside: -nomotor is for a CD or MP3 player, which the C64 can't stop; a tape side is"
+                       " for a cassette deck, which it does. For a player, master each program as a track of its own")
         if mode == 'tapeside':
             raise Fail(f"-tapeside: -{k} doesn't go on a tape side (each program is named after"
                        " its file, starts with RUN, and loads with no module, music or picture)")
@@ -1029,7 +1040,8 @@ def screen_switch(cs, init, hand, frame, stop, strs, tune, cyc):
 
 
 # ---- -levels: files the program loads later, with the level loader (src/level.asm)
-LEVEL_MAGIC, LEVEL_SEED = 0xa7, 0x5a
+LEVEL_MAGIC, LEVEL_SEED = 0xa7, 0x96
+LEVEL_CHECKS = {LEVEL_SEED: T.block_check, 0x5a: T.xor_all}     # (0x5a: tapes up to 1.0-rc29)
 LEVEL_NAME = 'the level loader'
 PILOT_LEVEL = 2.0               # seconds: the motor restarting for a file
 LEVEL_TRAIL = 0.1               # ... and pilot pulses after one: the motor's stop falls in them
@@ -1039,14 +1051,14 @@ def level_classes(num, addr, data, h):
     """file num of -levels as pulse classes (pulse set 4): its pilot and
     sync, nine header bytes (LEVEL_MAGIC, the number, the address, the
     length as low byte and pages to count, the key, 0, the check: all
-    nine xor to LEVEL_SEED), the data xor its key, the data's xor"""
+    nine xor to LEVEL_SEED), the data xor its key, its check byte"""
     key = T.best_key(data)
     hdr = [LEVEL_MAGIC, num, addr & 255, addr >> 8, len(data) & 255, (len(data) + 255) >> 8, key, 0]
     c = LEVEL_SEED
     for b in hdr:
         c ^= b
     return ([0] * pilot_len(PILOT_LEVEL, h) + [3] + T.turbo_classes(bytes(hdr + [c])) + T.turbo_classes(data, key)
-            + T.turbo_classes(bytes([T.xor_all(data)])) + [0] * (-(-int(LEVEL_TRAIL * T.PAL_HZ) // (4 * h))))
+            + T.turbo_classes(bytes([T.block_check(data)])) + [0] * (-(-int(LEVEL_TRAIL * T.PAL_HZ) // (4 * h))))
 
 
 def level_gap(pulses, h):
@@ -1084,10 +1096,8 @@ def level_decode(pulses, h):
         for _ in range(9):
             b, j = byte(j)
             hdr.append(b)
-        c = LEVEL_SEED
-        for b in hdr:
-            c ^= b
-        if c or hdr[0] != LEVEL_MAGIC or level_gap(pulses[i:j], h):
+        check = LEVEL_CHECKS.get(T.xor_all(hdr))
+        if not check or hdr[0] != LEVEL_MAGIC or level_gap(pulses[i:j], h):
             continue
         ln = (hdr[5] - (1 if hdr[4] else 0)) * 256 + hdr[4]
         if ln <= 0:                             # (a damaged one, whatever its check says)
@@ -1100,7 +1110,7 @@ def level_decode(pulses, h):
             data.append(b ^ hdr[6])
         chk, j = byte(j)
         out.append((hdr[1], hdr[2] | hdr[3] << 8, bytes(data),
-                    chk == T.xor_all(data) and not level_gap(pulses[i + 36:j], h)))
+                    chk == check(data) and not level_gap(pulses[i + 36:j], h)))
         i = j
     return out
 
@@ -1176,7 +1186,7 @@ def align_part(o, sets, table=None):
         at = 2 + sy[name] - 0x0801
         prg[at:at + n] = v.to_bytes(n, 'little')
     po = dict(parse_args([])[0], speed=ALIGN_SPEED, filename='align', leader=o['leader'])
-    for k in ('stripes', 'cycle', 'precomp', 'hires', 'screenon'):
+    for k in ('stripes', 'cycle', 'precomp', 'hires', 'screenon', 'nomotor'):
         if o.get(k) is not None:
             po[k] = o[k]
     with tempfile.TemporaryDirectory() as d:
@@ -1413,6 +1423,18 @@ def staged_output(path, dest):
             raise Fail(f"{path}: {ex.strerror or ex}")
 
 
+def start_hidden(at, port):
+    """What the 6510 sees at an address in place of the RAM there, with
+    $01 at port (no cartridge); None: the RAM."""
+    if 0xa000 <= at < 0xc000 and port & 3 == 3:
+        return 'the BASIC ROM'
+    if 0xd000 <= at < 0xe000 and port & 3:
+        return 'the i/o' if port & 4 else 'the character ROM'
+    if at >= 0xe000 and port & 2:
+        return 'the KERNAL ROM'
+    return None
+
+
 def check_start_byte(name, addr, data):
     # The exit stub calls BASIC initialisation even for a direct JMP.
     if addr == 0x0800 and data[0]:
@@ -1463,9 +1485,9 @@ def _master(prg, tap, o, quiet, staged):
         raise Fail("-start must be an address, $0000 to $FFFF")
     if not 0 <= o['status'] <= 0xff:
         raise Fail("-status must be a byte, $00 to $FF")
-    if not 256 <= o['leader'] <= LEADER_MAX:
-        raise Fail(f"-leader must be 256 to {LEADER_MAX} pulses (the KERNAL finds the header by 256;"
-                   f" {LEADER_MAX} is six and a half minutes of leader)")
+    if not LEADER_MIN <= o['leader'] <= LEADER_MAX:
+        raise Fail(f"-leader must be {LEADER_MIN} to {LEADER_MAX} pulses (0.8 s, for the deck to come to its speed and"
+                   f" the KERNAL to listen; {LEADER_MAX} is six and a half minutes of leader)")
     if 'status' in (o.get('given') or ()) and o['start'] is None:
         raise Fail("-status goes with -start ADDR (the port's value at the jump; a program started with RUN"
                    " gets BASIC's own)")
@@ -1491,40 +1513,43 @@ def _master(prg, tap, o, quiet, staged):
         else:                                   # (the picture module: the show module, placed)
             o['picture'] = o['module']
             show = 'picmusic' if o.get('sid') else 'picture'
-    what = {'none': 'nothing (the screen off)', 'picture': 'a picture', 'picmusic': 'a picture and music',
-            'music': 'music'}
+    # what there is instead of a module, for the refusals below, in the
+    # words of the command line that asked for it
+    if 'show' in given and show != 'module' and show in SHOWS:
+        instead = f"-show {show} shows " + {'none': 'nothing (the screen off)', 'music': 'music'}[show]
+    else:
+        instead = {'none': 'there is no -module here', 'music': 'there is no -module here, only -sid\'s music',
+                   'module': ''}.get(show) or f"{os.path.basename(str(o['module']))} is a picture"
     if 'module' in given and show in ('none', 'music') and str(o['module']).lower() != 'none':
-        raise Fail(f"-module goes with -show module (the default): -show {show} shows {what[show]}")
+        raise Fail(f"-module goes with -show module (the default): {instead}")
     pet = [k for k in ('scroll', 'scrollrow', 'scrollspeed', 'scrollcolours', 'counter', 'screen', 'font',
                        'screech', 'pages', 'pagetime') if o.get(k) is not None]
     if pet and show != 'module':
-        raise Fail(f"-{pet[0]} goes with a PETSCII screen as -module (-show module): -show {show}"
-                   f" shows {what[show]}")
+        raise Fail(f"-{pet[0]} goes with a PETSCII screen as -module (-show module): {instead}")
     # ---- a chain (-then): the second module (chainb) shows after the first
     then = o.get('then')
     chainb, pic_then, b_scr, chain_moved = None, False, False, None
     if then:
         if show != 'module':
             raise Fail("-then follows a first module: -module FILE -then FILE" if show == 'none' else
-                       f"-then goes with -module (-show module); -show {show} shows {what[show]}")
+                       f"-then goes with -module (-show module); {instead}")
         import petscii as P
         b_scr = then.lower().endswith(P.ENDINGS)
         chainb, pic_then = then_module(then, o, b_scr)
     if o.get('wait') and show not in ('picture', 'picmusic', 'module'):
         raise Fail(f"-wait goes with a picture (-module PICTURE: its prompt shows on the picture)"
-                   f" or a module that keeps it; -show {show} shows {what[show]}")
+                   f" or a module that keeps it; {instead}")
     if o.get('wait') and o.get('waitgame'):
         raise Fail("-wait and -waitgame: one ending or the other (SPACE, or the end of a game)")
     if o.get('waitgame') and (show != 'module' or pic_first or pic_then):
         raise Fail("-waitgame goes with a game module (the end of a game); "
                    + ("a picture has no game: -wait for its SPACE OR FIRE" if pic_first or pic_then
-                      else f"-show {show} shows {what[show]}"))
+                      else instead))
     if o.get('countdown') and show != 'module':
-        raise Fail(f"-countdown goes with a module's status line (-show module); -show {show} shows"
-                   f" {what[show]}")
+        raise Fail(f"-countdown goes with a module's status line (-show module); {instead}")
     if o.get('timeleft') and (show != 'module' or pic_first):
         raise Fail("-timeleft goes with a module that counts (a game's status line, a PETSCII screen's counter); "
-                   + ("a picture has no count" if show == 'module' else f"-show {show} shows {what[show]}"))
+                   + ("a picture has no count" if show == 'module' else instead))
     pic = None
     if show == 'none':
         game = None
@@ -1766,6 +1791,20 @@ def _master(prg, tap, o, quiet, staged):
     elif o.get('levelsat') is not None:
         raise Fail("-levelsat goes with -levels FILE,... (the files the level loader loads)")
     segs.sort()
+    # -start in the program's own bytes: they must be what the 6510 sees
+    # there with $01 at -status, or the jump goes into a ROM or the i/o
+    start_note = None
+    if not run:
+        at, port = o['start'], o['status']
+        inside = any(sa <= at < sa + len(sd) for sa, sd, _ in segs)
+        over = start_hidden(at, port)
+        if inside and over:
+            shows = next(p for p in (0x37, 0x36, 0x35, 0x34) if not start_hidden(at, p))
+            raise Fail(f"-start ${at:04X}: with $01=${port:02X} the C64 sees {over} there, not the program, so it"
+                       f" can't start: give -status ${shows:02X} too"
+                       + (" (the KERNAL is out then: it starts with interrupts off)" if not shows & 2 else ""))
+        if not inside and not over:
+            start_note = f"nothing on this tape loads at ${at:04X}, where -start jumps"
     progs = [(a, a + len(d)) for a, d, _ in segs]
 
     # the name: -filename's (control codes in braces), else the file's
@@ -1810,7 +1849,8 @@ def _master(prg, tap, o, quiet, staged):
                 alone = SS.show_ok(m)
                 raise Fail(f"{os.path.basename(o['sid'])} can't play beside {os.path.basename(g['path'])}: {why}"
                            + ("" if alone == why else f". Nor alone: {alone}" if alone else
-                              ". Alone (no -module), or with a picture, it can play"))
+                              ". Alone (no -module), or with a picture's own file (-module x.koa, not its .lm),"
+                              " it can play"))
         end_ = m['load'] + len(m['data'])
         mus = dict(addr=m['load'], data=m['data'], claims=[(m['load'], end_)] + list(m['workspace']),
                    relocs=m.get('relocs'), workspace=list(m['workspace']), songs=m.get('songs', 1),
@@ -2143,8 +2183,8 @@ def _master(prg, tap, o, quiet, staged):
         put('pt_init', game['init'], 2)
         put('pt_frame', game['frame'], 2)
         put('pt_stop', game['stop'], 2)
-    put('x_run', 1 if run else 0, at=1)           # the exit code's operands
-    put('x_jmp', o['start'] or 0, 2, at=1)
+    put('x_run', 0x20 if run else 0x2c)           # the exit code: jsr CLR, jmp RUN; or bit, jmp the start
+    put('x_jmp', 0xa7ae if run else o['start'], 2, at=1)
     put('x_port', o['status'], at=1)
     put('x_irq', 0x58 if (o['status'] & 2) else 0x78)   # cli, or sei: KERNAL out
     put('x_vt1', mend & 255, at=1)
@@ -2226,7 +2266,7 @@ def _master(prg, tap, o, quiet, staged):
     def enc(classes, h, m=4):
         return R.apply_precomp(classes, h, table, m)
 
-    pulses = T.rom_file(header, block, leader=o['leader'])
+    pulses = T.rom_file(header, block, leader=o['leader'], **({'gap': PLAYER_GAP} if o.get('nomotor') else {}))
     rom_end = len(pulses)
     times = {'KERNAL boot': sum(pulses)}
 
@@ -2457,6 +2497,8 @@ def _master(prg, tap, o, quiet, staged):
         elif sa != maddr:
             print(f"  with it (-also): {sn} ${sa:04X}-${sa + len(sd) - 1:04X} ({len(sd)} bytes,"
                   f" {blocks(len(sd) + 2)} blocks)")
+    if start_note:
+        print(f"  note: {start_note}")
     what = {'module': 'the second module runs' if chainb else 'the module runs', 'picture': 'the picture shows',
             'picmusic': 'the picture and music play', 'music': 'the music plays'}.get(show)
     if game:
@@ -2548,7 +2590,8 @@ def _master(prg, tap, o, quiet, staged):
         if (o.get('wait') or mus) and (show != 'module' or pic_then):    # (a picture's ending)
             print("  once the program is in: " + ', then '.join(
                 (["PRESS SPACE OR FIRE across the picture's bottom row, and a press of either"]
-                 if o.get('wait') else []) + (["the music fades out (about 2.6 s)"] if mus else []))
+                 if o.get('wait') else []) + ([f"the music fades out ({FADE_CALLS / (PAL_FPS * 312 * 64 / mus['per_pal']):.1f} s: {FADE_CALLS}"
+                                                " play calls)"] if mus else []))
                   + ", then the program starts")
         if mus:
             ws = ''.join(f", workspace ${a:04X}-${b - 1:04X}" for a, b in mus['claims'][1:])
@@ -2584,6 +2627,10 @@ def _master(prg, tap, o, quiet, staged):
         print(f"  speed {o['speed']}: margin at least +-{h_live} cycles while {what} (the screen is off);"
               f" the loader takes at most {game['share']}% of the CPU;"
               f" shortest pulse per set {sets(boot_sets(o['speed']))}")
+    if not game:
+        print(f"  speed {o['speed']}: margin at least +-{h_live} cycles while the program loads ("
+              + (f"{h_live - sj} + {sj} for the bad lines of -screenon's screen" if scron else "the screen is off")
+              + f"); shortest pulse per set {sets(pulse_sets(h_live, pmin_live) if scron else boot_sets(o['speed']))}")
     if stripes:
         print(f"  border stripes: {o['stripes']} (colours {', '.join(str(c) for c in sorted(set(stripes)))});"
               f" the colour lookup makes the shortest pulses {STRIPES_COST} cycles longer")
@@ -2619,8 +2666,9 @@ def _master(prg, tap, o, quiet, staged):
               f" +-{h_core} ({h_dark} + {SCREEN_JITTER_S1}{left(h_core, SCREEN_JITTER_S1)}); shortest pulse per"
               f" set {sets(pulse_sets(h_boot, pmin_boot))}")
     else:
-        print(f"  bootspeed {o['bootspeed']}: margin at least +-{h_boot} cycles with the screen off;"
-              f" shortest pulse per set {sets(boot_sets(o['bootspeed']))}")
+        print(f"  bootspeed {o['bootspeed']}: margin at least +-{h_boot} cycles in the loader's own part"
+              + ("s, the screen off;" if game else ";")
+              + f" shortest pulse per set {sets(boot_sets(o['bootspeed']))}")
     print("   seq  address       bytes  key  flags   h  pulses     seconds  bytes/s  cpu  phase")
     for s, a, n, key, fl, h, dt, ph, m, pfx, sh in report:
         code = f"{m}h+{'pfx' if pfx else '2b'}"
@@ -2646,6 +2694,12 @@ def _master(prg, tap, o, quiet, staged):
         print(sound_report)
     if aligned:
         print(align_says(aligned))
+    if o.get('nomotor'):
+        print(f"  -nomotor: {PLAYER_GAP * T.ROM_S / T.PAL_HZ:.0f} s of leader after the header: it plays on while the C64"
+              " waits at FOUND")
+    elif ext in ('.wav', '.mp3'):
+        print("  note: a CD or MP3 player plays on while the C64 waits at FOUND, and the loader goes by unread:"
+              " use -nomotor for one (or press the space bar as soon as FOUND shows)")
     part = "part of the program loads" if nlater else "the KERNAL's variables load"
     if later_blocks and o['autorun'] and nomotor_auto:
         print(f"  -nomotor: {part} after the module, so the module ends as soon"
@@ -2881,6 +2935,7 @@ def load_sprites(path, o):
 
 
 PAL_FPS = 985248 / (63 * 312)
+FADE_CALLS = 16 * 8              # the fade: 16 volume steps of 8 play calls (src/fadekit.asm, its fstep)
 
 
 def tune_share(mus, pic=False):
@@ -3104,14 +3159,15 @@ def level_files(pulses, i):
                 cl = [level_class(q, h) for q in pulses[at:at + 4 * count]]
                 return bytes(cl[k] << 6 | cl[k + 1] << 4 | cl[k + 2] << 2 | cl[k + 3] for k in range(0, len(cl) - 3, 4))
             hdr = read(i + 1, 9)
-            if len(hdr) == 9 and hdr[0] == LEVEL_MAGIC and T.xor_all(hdr) == LEVEL_SEED:
+            check = LEVEL_CHECKS.get(T.xor_all(hdr))
+            if len(hdr) == 9 and hdr[0] == LEVEL_MAGIC and check:
                 ln = (hdr[5] - (1 if hdr[4] else 0)) * 256 + hdr[4]
                 gap = level_gap(pulses[i + 1:i + 37], h)
                 body = read(i + 37, ln + 1) if ln > 0 and not gap else b''
                 data = bytes(b ^ hdr[6] for b in body[:max(0, ln)])
                 gap = gap or level_gap(pulses[i + 37:i + 37 + 4 * len(body)], h)
                 out.append((hdr[1], hdr[2] | hdr[3] << 8, data, body != b'' and len(body) == ln + 1
-                            and T.xor_all(data) == body[ln] and not gap, gap))
+                            and check(data) == body[ln] and not gap, gap))
                 i += 37 + 4 * len(body)
                 run = total = 0
                 continue
@@ -3141,7 +3197,13 @@ def tape_files(pulses, rom):
                     pages = n
                     break
         f['blocks'] = T.decode_turbo(part, f['end'], 3 if pages is None else pages)
-        f['levels'] = level_files(part, f['blocks'][-1]['pulse']) if f['blocks'] else []
+        # the level loader's files come after the program's last block; the
+        # turbo decoder may take a stretch of one for a (bad) block
+        last = next((k for k, b in enumerate(f['blocks']) if b['kind'] == 'block' and b['ok'] and b['flags'] & T.F_LAST),
+                    len(f['blocks']) - 1)
+        f['levels'] = level_files(part, f['blocks'][last]['pulse']) if f['blocks'] else []
+        if f['levels']:
+            f['blocks'] = f['blocks'][:last + 1]
     return files
 
 
@@ -3279,7 +3341,7 @@ def choose_coding(data, sets, share):
     share of the CPU in every frame's worth of tape within share (a
     fraction; None: no limit). Returns (cycles, h, m, prefix, key,
     classes, share) or None."""
-    chk = T.xor_all(data)
+    chk = T.block_check(data)
     n = len(data) + 2
     cands = []
     # prefix code: one key, so one list of classes for every set
@@ -3365,12 +3427,14 @@ def analyse_cmd(path, o):
               f"  {s['flutter_h'] * s['h_nominal']:5.1f} cyc   {s['margin_h'] * s['h_nominal']:6.1f} / "
               f"{s['margin_precomp_h'] * s['h_nominal']:6.1f} cycles      {s['errors']}")
     rec = R.recommend(res, SPEEDS, lambda n: game_sets(n, jit), boot_sets, jit)
-    for mode, label in (('module', '-speed (a module running)'), ('screen_off', '-bootspeed (screen off)')):
+    for mode, label in (('module', '-speed (a module running)'),
+                        ('screen_off', '-bootspeed (screen off)')):
         a, b = rec.get((mode, False)), rec.get((mode, True))
         print(f"  {label:24s}: {a if a is not None else 'none safe'} without -precomp,"
               f" {b if b is not None else 'none safe'} with it")
     print(f"  (fastest speed whose worst pulse leaves 15% of h after {jit} cycles of module"
-          " jitter, or 8 with the screen off)")
+          " jitter, or 8 with the screen off. With no module the screen is off all through: -speed is the second"
+          " number too)")
     if o.get('out'):
         with staged_output(o['out'], dest) as staged:
             with open(staged, 'w') as profile:
@@ -3546,7 +3610,10 @@ def tapeside(out, inputs, o):
         if addr != 0x0801:
             raise Fail(f"{f}: loads at ${addr:04X}; programs on a tape side load at $0801 and"
                        " start with RUN (master it on its own tape with -start)")
-        r = master(f, None, po, quiet=True)
+        try:
+            r = master(f, None, po, quiet=True)
+        except Fail as e:                       # (which of the programs)
+            raise Fail(str(e) if str(e).startswith(f) else f"{f}: {e}")
         r['path'] = f
         parts.append(r)
 
@@ -3717,6 +3784,8 @@ def tapeside(out, inputs, o):
 
 
 def main(argv):
+    import fileguard
+    fileguard.printable()
     try:
         o, pos = parse_args(argv)
         if o.get('version'):

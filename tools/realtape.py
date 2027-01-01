@@ -102,8 +102,15 @@ def checked(pulses, places, want):
         got = pulses[start:start + len(want)]
         if len(got) < len(want):
             continue
-        errors, m = min((sum(not lo <= g < hi for g, (lo, hi) in zip(got, lims)), m) for m, lims in
-                        ((m, [[b * p0 / 4 for b in bounds(k, m)] for k in want]) for m in (2, 3, 4)))
+
+        def off(m):
+            """how far the pulses' h is from the pilot's, taken as m's: a
+            steady capture fits two values of m without a pulse misread,
+            and only its own gives the pilot's h"""
+            near = [(g, m + 2 * k) for g, k in zip(got, want) if fits(g, (m + 2 * k) * p0 / 4)]
+            return abs(sum(g for g, _ in near) / (sum(u for _, u in near) * p0 / 4) - 1) if near else 1
+        errors, _, m = min((sum(not lo <= g < hi for g, (lo, hi) in zip(got, lims)), off(m), m) for m, lims in
+                           ((m, [[b * p0 / 4 for b in bounds(k, m)] for k in want]) for m in (2, 3, 4)))
         if errors * 2 <= len(want):
             near = [(g, m + 2 * k) for g, k in zip(got, want) if fits(g, (m + 2 * k) * p0 / 4)]
             good.append((start, p0, m, sum(g for g, _ in near) / sum(u for _, u in near), errors))

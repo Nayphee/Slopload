@@ -8,7 +8,7 @@ sources keep their texts as written.
 
 A text is packed only when everything that uses it prints it: its label
 is used as #<label / #>label (and not for a file name: setnam), as the
-word after jsr pri (io.asm), or in a table of such pointers whose every
+word after jsr pri or prsec (ioprg.asm), or in a table of such pointers whose every
 use goes on to print. A text read a
 byte at a time, or at an offset, is left as it is.
 """
@@ -85,8 +85,8 @@ def analyse(lines):
                 if call and call.group(2) == 'setnam':
                     bad.add(L)                          # (a file name)
             elif (re.search(rf'^\s+word\s+{L}\s*$', c) and i
-                  and re.search(r'\bjsr\s+pri\s*$', code_of(lines[i - 1]).rstrip())):
-                pass                                    # (io.asm's pri: the text after the call)
+                  and re.search(r'\bjsr\s+(pri|prsec)\s*$', code_of(lines[i - 1]).rstrip())):
+                pass                                    # (ioprg.asm's: the text after the call)
             elif re.search(rf'[<>]{L}\s*[-+]', body):
                 bad.add(L)                              # at an offset: its bytes counted
             elif re.search(r'\bbyte\b', body) and re.search(rf'[<>]{L}\b', body):

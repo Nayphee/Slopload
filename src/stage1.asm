@@ -94,7 +94,8 @@ s1      sei                     ; (d is clear: BASIC's own loop came here)
         sta $0319
         lda #$7f
         sta $dc06               ; cia1 tb latch = $ff7f: the stopwatch (the
-                                ; core's: the high byte of 256h is h rounded)
+                                ; core's too, which doesn't set it again: the
+                                ; high byte of 256h is h rounded)
         sta $dc0d               ; no cia interrupts
         sta $dd0d
         lda #$81                ; but cia2's timer a: its first underflow

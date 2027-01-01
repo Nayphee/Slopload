@@ -307,7 +307,7 @@ def unset(t, song, frames, data, log):
     what most such tunes read). log: the first run's SID writes"""
     s = StripSim(dict(t, data=data))
     m = s.mem
-    fill = random.Random(64).randbytes(65536)
+    fill = random.Random(64).getrandbits(8 * 65536).to_bytes(65536, "little")
     for lo, hi in ((0x02, 0xfe), (0x200, min(t['load'], 0xd000)), (t['end'], 0xd000), (0xe000, t['load']),
                    (max(t['end'], 0xe000), 0xfffa)):        # (not the I/O)
         if lo < hi:
@@ -1247,6 +1247,9 @@ def tool(argv):
             pos.append(arg)
     if len(pos) not in (1, 2):
         print("sidstrip: expected a tune and optionally one output file", file=sys.stderr)
+        return 1
+    if pos[0].lower().endswith('.slm'):         # (read as a PRG tune, it was called a crash)
+        print(f"sidstrip: {pos[0]} is a .slm already: nothing to strip", file=sys.stderr)
         return 1
     try:
         song = G.whole(opts['-song']) if '-song' in opts else None

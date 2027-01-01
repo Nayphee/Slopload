@@ -102,7 +102,7 @@ share you declare). So:
 | the stack | $0100-$01FF: `jsr` and `pha` as usual, never `txs` |
 | your zero page | $10-$8F ($70-$7F: the music player's, if you play music) |
 | debug hooks | $8E `dbg_space`, $8F `dbg_auto` (below): the same in every module |
-| scratch | $0200-$0258, the BASIC input buffer: nothing reads it before the program starts. It isn't loaded or claimed, so set it up in `init` |
+| scratch | $0200-$0258, the BASIC input buffer: nothing reads it before the program starts. It isn't loaded or claimed, so set it up in `init`. $0257 is the kit's, `gk_moff`: $A5 while S has the music off, so that a chain's second module begins with it off too |
 | your module | VIC bank 3 ($C000-$FFF9), not $D000-$DFFF (I/O); a bank lower ($8000-$BFF9) when a chain moves it (below) |
 | a tune in SlopLoad's own player | $C000 on, when one is chosen and your module makes effects (`g_sfx`, below): keep $C000-$CAE9 free for it |
 | a SID tune | placed by the tool clear of your memory (its zero page: $70-$7F at most) |
@@ -191,14 +191,16 @@ and the blocks (`gk_blk`) into the kit, which reads them there.
 The core calls each with `jsr`, interrupts on and decimal mode off. A,
 X and Y are yours; leave the stack as you found it.
 
-- **`init`**: once, with the screen off. Set up your screens and
+- **`init`**: once, with nothing showing. Set up your screens and
   colours (your VIC bank: `jsr gk_bank`, which finds it from where the
   module is, bank 3 or, moved, bank 2), call `gk_musinit`,
-  `sidinit` and `musicgo`, draw everything, and leave the screen off
-  (`$D011` = `$0B`): your frame turns it on. (A tape made with
-  `-screenon` has the screen on, black, until then: the tool's own code
-  on the tape switches it off before it calls your `init`, so the
-  screen is off here on every tape, and nothing changes for a module.)
+  `sidinit` and `musicgo`, draw everything, and leave `$D011` as it is:
+  your frame turns the screen on. As a tape's first module you find it
+  off (`$0B`, with `-screenon` too); as the second in a chain, on and
+  black (`$7B`: extended colour and bitmap mode together show black
+  whatever is in memory), so that `-showstripes`' lines stay in the
+  border. On that black screen a sprite shows as soon as `$D015` has it
+  on: set that in the frame, with `$D011`, not in `init`.
 - **`frame`**: called in a loop, one frame each. It waits for the raster
   itself, does one tick of your module (5 in 6 frames on NTSC: keep its
   speed the same as PAL), calls `status` once, and returns with the
@@ -229,7 +231,7 @@ X and Y are yours; leave the stack as you found it.
   @vb     ...
   ```
 - **`stop`**: once at the end. Silence the music (`mstop`) and the SID;
-  the core blanks the screen. With `-nomotor` and part of the program
+  the core blanks the screen, at the bottom of the frame. With `-nomotor` and part of the program
   loading into the module's memory (the core's autorun, `ld_state` bit
   1) it comes as soon as the program is in, with no `frame` seeing bit 7
   first: a module that shows
@@ -316,6 +318,29 @@ Profile your frame on PAL and NTSC with the loader running
 frames overrun, do less each frame, or lower byte 14 so the tool lets
 the loader take less.
 
+### The last frame
+
+The core lets the picture that your last `frame` leaves go to its bottom
+before it turns the screen off, and a chain's switch to the second module
+does too. Neither calls your module again in it. So do a split **after**
+the vertical blank's work in `frame`, before it returns, and not at the
+start of the next call: the last picture has no next call. (Flappy-Load
+did it the other way up to 1.0-rc27, and its status rows were on the
+sky's blue for one frame.) `tests/lastframe.py --module YOURS.lm` looks at
+that frame, alone or with `--then`.
+
+If your music comes after the split, call `gk_exit` between the two, and
+play only when it says to go on. A SID tune's tick in the fade takes
+about 2,900 cycles more than its play call. The last one would run on
+into a picture that gets no frame of its own, and shows the split's
+colours from the top down. (Flappy-Load did that too, up to 1.0-rc28.)
+`tests/lastframe.py --sid slow:3690` shows it.
+
+The first `frame` comes at once after `init`, wherever the beam is. If
+yours takes a call above the picture for a late one (below), and draws
+more than usual the first time, let `init` wait for the lines below the
+picture before it returns, as Flappy-Load's does.
+
 ### A frame that runs late
 
 If your module splits the screen (a fine scroll or a mode written
@@ -339,10 +364,21 @@ busy frame will sooner or later run long. So:
   for the next frame. When even the essential work won't fit, hold the
   module's tick for that frame: the module loses a fiftieth of a second,
   the picture stays right (Crossy-Load holds a tick that would start
-  past line 150, 115 on NTSC). A tick already under way can still give up its
-  last costly step: Crossy-Load's hen is redrawn a tick later when her
-  redraw would start past line 250 (NTSC 200), so she is a frame behind
-  rather than the whole picture.
+  past line 205, 185 on NTSC). A tick already under way can still give
+  up its last costly step: Crossy-Load's hen is redrawn by the next frame
+  when her redraw would start past line 205 (NTSC 185), so she is a frame
+  behind rather than the whole picture. Flappy-Load leaves the bird's
+  block and the field's scroll together, past line 160, and shows two
+  steps in the next frame: no tick is lost.
+  The kit's `status` counts too: the bar's next cell takes up to 20
+  lines, but a tape error's text, and the whole line after the error, up
+  to 80. Try your module with a tape error as well (bit 6 of `ld_state`
+  set for a second: `--error` in the tests), and with a program of zeros,
+  whose short pulses keep the loader busiest (`--zeros`): everything
+  takes up to an eighth longer.
+  Try your module with a tune that takes the 3,700 cycles a call it
+  allows for, on NTSC at speed 13 (`tests/demos.py` makes one: `--sid
+  slow:3690` in the tests).
 - **Still recover.** If the frame's work ends in the next frame's top
   border (before about line 41), do that frame's vertical blank work at
   once rather than waiting a whole frame.
@@ -399,7 +435,9 @@ these exceptions:
   then leaves the SID alone and its `musicgo` sets `musicon` without
   calling the tune's init (once: S still starts it from the top). A
   module with music code of its own does the same and sets +27 bit 4,
-  or it starts the tune again.
+  or it starts the tune again. If S turned the music off in A, $0257 is
+  `$A5` (`gk_moff`): the kit's modules and the pictures then begin with
+  it off; Hello-Load, which has no kit, starts it again.
 
 The switch is the loader's (`src/chain.asm`, 136 bytes, which the tool
 assembles and loads to $0378, in the tape buffer; SlopLoad 64 fills in a
@@ -409,10 +447,12 @@ after it, the switch:
 
 1. moves the core's frame vector to B's frame and starts the progress
    again for the program;
-2. waits for the vertical blank, turns the screen off and puts back the
-   sprites, `$D016` and the scroll as the KERNAL leaves them;
+2. waits for the vertical blank, makes the screen black (`$D011` =
+   `$7B`: on, so the loader's lines stay in the border) and puts back
+   the sprites, `$D016` and the scroll as the KERNAL leaves them;
 3. copies B's staged screen into place, if it has one (above);
-4. calls B's `init`, as the core would after a boot: the screen off.
+4. calls B's `init`, as the core would after a boot, the screen black
+   in place of off.
 
 SlopLoad 64 chains the same way (its line 4 asks for B after A), reading
 B's parts from B's file again as it writes the tape, so the two needn't
@@ -469,7 +509,7 @@ It needs from you, by these names:
   "LOADED! PRESS SPACE TO START THE GAME";
 - `autopilot`: returns A = 0 to press fire, $10 not;
 - the fade: `incasm "fadekit.asm"` anywhere it fits (about 300 bytes;
-  Flappy-Load and Bounce-Load put it in a second part at $CD90 and $CDA0, Crossy-Load
+  Flappy-Load and Bounce-Load put it in a second part at $CD50 and $CDA0, Crossy-Load
   in its low part), and its scratch `fsh`, `fkn`, `fsv` (25, 25 and 34
   bytes, untouched while the module still runs once the program is in):
   `incasm "fadescr.asm"` makes them bytes; a loading screen can point
@@ -857,8 +897,8 @@ Chute-Load is the sixth: its status line on row 24 with no split (the
 score, the wind and the men on row 0, messages on row 1); the sky rows
 2-21 and the ground rows 22-23, nothing scrolling, one screen; the
 jumper one multicolour sprite, the plane, gulls and clouds characters;
-256 characters, ASCII text codes; memory (as built) $E000-$FE2B and a
-second part at $CBC0-$CFC2 (the fade, the sound effects, the texts); a
+256 characters, ASCII text codes; memory (as built) $E000-$FE87 and a
+second part at $CBC0-$CFCD (the fade, the sound effects, the texts); a
 game ends when the last of three men is lost.
 
 | | Flappy-Load | Crossy-Load | Squeeze-Load | Rubble-Load | Bounce-Load |
@@ -867,5 +907,5 @@ game ends when the last of three men is lost.
 | play field | scrolls left 2 px a tick, double-buffered | rows 5-20 (eight lanes), scrolls up smoothly, double-buffered; lanes redrawn while the beam is away | rows 2-22, columns 4-35 (a shaft, 256 pixels); girders fall smoothly with no scrolling: six characters redrawn in the vertical blank, one screen | rows 2-22, a town of 16 blocks in columns 4-35 on a street (row 23); nothing scrolls: the charge's two characters, a blast's four and a new town's rows drawn in the vertical blank, one screen | rows 2-23, columns 4-35 in a frame; a wall of 16 bricks by 8 rows (rows 4-11); nothing scrolls: the soft sprites' cells, bricks and rows written in the vertical blank, one screen |
 | player | a bird in 9 characters (soft sprite) | a hen in 9 characters | a rocket, one multicolour sprite | a plane, one multicolour sprite (8 lines: one character row) | a bat (12 multicolour pixels by 5 lines) and a ball (3 by 6), soft sprites in up to 8 characters, two sets taking turns |
 | characters | 128, ASCII text codes | 128, packed text codes | 128, ASCII text codes; multicolour girders and rock | 128, ASCII text codes; multicolour blocks (three styles), street, charge and blasts | 128, ASCII text codes; multicolour bricks (plain, tough, cracked) and frame; 107-127 hold the wall and the soft sprites' cells at run time |
-| memory (as built: `mb` = $C000) | $E000-$FBFF, and the fade at $CD90-$CFF7 (a second part) | $C8E0-$CFFB (the fade in it) and $E000-$FFD5 (two parts), and $0200-$0255 (a buffer, two tables, five variables) | $E000-$F83D | $E000-$F965 | $E000-$FBDC, the fade at $CDA0-$CFF3 (a second part), a map of the field at $FC28-$FFBF (run time: claimed, not on the tape), and $0200-$0253 (two rows' colours) |
+| memory (as built: `mb` = $C000) | $E000-$FBFF, and the fade at $CD50-$CFFB (a second part) | $C8C0-$CFF5 (the fade in it) and $E000-$FF81 (two parts), and $0200-$0256 (a buffer, two tables, six variables) | $E000-$F89F | $E000-$F9BF | $E000-$FC1E, the fade at $CDA0-$CFF8 (a second part), a map of the field at $FC28-$FFBF (run time: claimed, not on the tape), and $0200-$0253 (two rows' colours) |
 | round ends | the bird crashes | the hen dies (traffic, river, swept away, train) | the rocket touches a girder | the plane flies into a block | the last of three balls is lost |

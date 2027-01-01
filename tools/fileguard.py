@@ -319,6 +319,14 @@ def _hook(event, args):
         raise Overwrite(errno.EACCES, f"would overwrite {shown(mine)}, a file of SlopLoad's own", os.fspath(args[0]))
 
 
+def printable():
+    """from now on a character that the output can't show is written as an
+    escape (\\u65e5): a file's name can have one, in a console or a file of
+    another encoding, or a byte that is no character of any"""
+    if getattr(sys.stdout, 'errors', None) in ('strict', 'surrogateescape') and hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='backslashreplace')
+
+
 @contextlib.contextmanager
 def run():
     """A tool's run. The files it opens to read are kept, and an open to
@@ -329,6 +337,7 @@ def run():
     if getattr(_state, 'reads', None) is not None:      # (a run inside a run is that run)
         yield
         return
+    printable()
     _own_files()                        # (found before the run is watched: finding them opens files)
     if not _hooked:
         sys.addaudithook(_hook)

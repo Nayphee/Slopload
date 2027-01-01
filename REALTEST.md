@@ -1,4 +1,4 @@
-# SlopLoad 1.0-rc26 • Real C64 test kit
+# SlopLoad 1.0-rc30 • Real C64 test kit
 
 **Start with test 1.** You need a C64, a working Datasette, a disk drive
 or equivalent on device 8, and a cassette you can record over. Wind past
@@ -6,12 +6,12 @@ the clear leader. Keep the original images and use writable copies.
 Reset between programs. With a switchable KERNAL, select the stock
 KERNAL for tape loading. Leave turbo and the REU off for the first run.
 
-The separate `slopload-realtest-1.0-rc26.zip` contains these files. Check
+The separate `slopload-realtest-1.0-rc30.zip` contains these files. Check
 `VERSION` and, on a PC, `sha256sum -c SHA256SUMS` in the unpacked folder.
 
 | Image | What to use it for |
 |---|---|
-| `slopload-test.d64` | 1541 starter disk. SLOPLOAD64, TAPWRITER, SID-SLM, three self-checking programs, Crossy, Flappy, SLOPLOAD.SID and two prepared tunes. Only 21 blocks free. Write TAP files to a larger disk. |
+| `slopload-test.d64` | 1541 starter disk. SLOPLOAD64, TAPWRITER, SID-SLM, three self-checking programs, Crossy, Flappy, SLOPLOAD.SID and two prepared tunes. Nearly full (some 15 blocks free). Write TAP files to a larger disk. |
 | `slopload-test.d81` | 1581 starter disk. All ten tools, the test programs, demos, CROSSY14K.TAP and SIDE.TAP. Use this instead of the D64 if you have a 1581. |
 | `extra-test.d81` | All ten tools and ALIGN-DEMO.TAP, LEVELS.TAP and SCREENON.TAP. |
 | `battleroyale.d81` | Optional game tests 7 and 8. Includes BATTLEROYALE, BATTLEROYALE.TAP, LOADING.KOA and tools. |
@@ -32,7 +32,7 @@ Mount the starter disk in drive 8.
     LOAD"SLOPLOAD64",8
     RUN
 
-Look for **SLOPLOAD 1.0-RC26** and check the machine type. Press a menu
+Look for **SLOPLOAD 1.0-RC30** and check the machine type. Press a menu
 number, answer its questions with RETURN, then press a key when asked
 to return to the menu. At a file prompt, `$` lists the directory.
 

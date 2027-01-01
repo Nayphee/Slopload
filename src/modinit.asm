@@ -44,9 +44,20 @@ gk_musinit
         sta mflags
         lda hopt                ; the tool's options (-wait, -countdown)
         sta gk_opt
-        and #gk_chain           ; (a tune playing on: gk_keep until mplay,
-        sta gk_kon              ; from the line now: just after the last play
-        lda $d011               ; call, a new frame after it its next)
+        and #gk_chain           ; a tune playing on ...
+        beq @new
+        ldx gk_moff             ; ... unless S turned it off in the module
+        cpx #$a5                ; before (soundkey): off here too, S
+        bne @new                ; starts it (musicgo)
+        eor gk_opt
+        sta gk_opt
+        lda #0
+        beq @kon
+@new    ldx #0
+        stx gk_moff
+@kon    sta gk_kon              ; (playing on: gk_keep until mplay, from the
+        lda $d011               ; line now: just after the last play call, a
+                                ; new frame after it its next)
         and #$80
         sta gk_kh
         lda $d012

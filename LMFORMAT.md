@@ -95,10 +95,10 @@ too, from what the module asked), and reads 4-14 and 27.
 | byte | what | set by |
 |---|---|---|
 | +0 | "PLG1" ($50 $4C $47 $31): the standard, version 1 | the module |
-| +4 | `init` (word): called once, the screen off | the module |
+| +4 | `init` (word): called once, nothing showing | the module |
 | +6 | `frame` (word): called once a frame | the module |
 | +8 | `stop` (word): called once at the end | the module |
-| +10 | the end of the module's memory, run-time buffers included (word; 0: to the top, $FFFF). An address of the module's own: it moves with it | the module |
+| +10 | the end of the module's memory (the address after its last byte), run-time buffers included (word; $FFFA at most: the vectors after it aren't a module's, and a 0 here is refused). An address of the module's own: it moves with it | the module |
 | +12 | its worst edge-timing jitter, in cycles (0 means 48; 64 at most) | the module (measured: `tests/jitter.py`) |
 | +13 | the song to play, A for the tune's init; $FF none | the tool |
 | +14 | the most of the CPU (%) the loader may take (0 means 35) | the module, the tool |
@@ -148,10 +148,11 @@ The core calls each entry point with `jsr`, interrupts on and decimal
 mode off. A, X and Y are the module's; it leaves the stack as it found
 it.
 
-- **`init`**: once, the screen off. The module sets up its screens and
+- **`init`**: once, nothing showing (the screen off, `$D011` = `$0B`;
+  for a chain's second on and black, `$7B`). The module sets up its screens and
   colours, starts the tune (if +13 isn't $FF and +28 bit 4 is clear:
   `jsr` the tune's init with A = +13, X and Y 0 and the carry clear), and
-  leaves the screen off.
+  leaves `$D011` and the sprites (`$D015`) to its first frame.
 - **`frame`**: in a loop, one call a frame. It waits for the raster
   itself (the core calls it again as soon as it returns), does a tick
   of its work, and returns with the carry set when the program should
@@ -175,12 +176,12 @@ loader's, bit 1 autorun, bit 0 NTSC) and `ld_progress` ($03, 0-255).
 |---|---|
 | the loader's: never touched | $00-$0F (bar reading $02-$03), $0259-$07FF, $FFFA-$FFFF |
 | the module's zero page | $10-$8F ($70-$7F the music player's, with a tune) |
-| scratch | $0200-$0258 |
+| scratch | $0200-$0258 ($0257: $A5 as a chain's first module ends says that S turned the tune off in it; the kit's modules then begin with it off) |
 | the module | VIC bank 3, $C000-$FFF9, not $D000-$DFFF; a bank lower, $8000-$BFF9, when the tools move it |
 
 **Its claims.** The tools take the module's memory to be its main part
 from its address to +10's end (or the main part's own end, if that is
-further; to $FFFF if +10 is 0), and each other part as it is. Nothing
+further), and each other part as it is. Nothing
 else may load there while it runs: a tune is placed outside it, and the
 program's bytes that fall inside load after the module stops, with the
 screen off. A chain's two modules may not share any of it (below).
@@ -209,7 +210,7 @@ $8000-$BFF9:
 `slopload.py` says which moved (`moved a VIC bank down (from $E000)`)
 and where a staged screen waits (`load at $FB00 while the first
 shows`); SlopLoad 64 says "the first goes a vic bank lower" or "it goes
-a vic bank lower", and "its screen waits at $FB00 till the switch",
+a vic bank lower", and "its screen at $FB00 till the switch",
 under line 4's parts.
 
 ### What moving does
@@ -221,8 +222,8 @@ under line 4's parts.
   of the module's own addresses in bank 3.
 - Each bank byte goes one higher: $DD00's bank bits (0 for bank 3, 1 for
   bank 2).
-- Its claims: each from $C000 on $4000 lower, the main part's end too
-  ($FFFF, to the top: $C000). So +10 must move with the module: write it
+- Its claims: each from $C000 on $4000 lower, the main part's end too.
+  So +10 must move with the module: write it
   relative to the module's base, as every other address.
 
 A moved module runs in VIC bank 2. Everything it shows (its screens,
@@ -244,7 +245,7 @@ tools stage it. The second's parts below $C000 (not its main part), the
 span of them in whole pages, load at the highest free page in memory
 (PETSCII-Load's screen, four pages, at $FB00) while the
 first still shows its own screen at $BC00. When the second is in, the
-switch (`src/chain.asm`, in the tape buffer) turns the screen off,
+switch (`src/chain.asm`, in the tape buffer) makes the screen black,
 copies the span to its place a page at a time, and calls the second's
 init: the first screen stays whole until then, and the second starts
 with its own.
@@ -350,5 +351,5 @@ the PC tool does, within its memory: a module file longer than its pool
 (a picture's, with its relocations) can't move there, so the other
 module does, and a moved second's relocations must fit beside the
 first's file or, after a first that fills the pool, in 512 bytes (every
-demo module's do but Crossy-Load's, 610: it can't follow a picture on a
+demo module's do but Crossy-Load's, 613: it can't follow a picture on a
 C64).

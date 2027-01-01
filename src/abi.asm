@@ -20,7 +20,7 @@ ld_progress = $03       ; 0-255 share of the main program loaded
 ld_sa = $04             ; irq: saved a
 ld_sx = $05             ; irq: saved x
 ld_sr = $06             ; byte being assembled, marker bit on top
-ld_chk = $07            ; running xor of the block's data
+ld_chk = $07            ; the block's check so far: chkseed, and each byte and 1 summed (stage 1: their xor)
 ld_cnt = $08            ; bytes left in block (2 bytes, dec-to-zero form)
 ld_key = $0a            ; block's xor key
 ld_pages = $0b          ; the page the game loop's progress has reached
@@ -28,6 +28,9 @@ ld_pcount = $0c         ; pilot pulses counted
 ld_cal = $0d            ; non-zero once the pilot has been measured
 ld_seq = $0e            ; sequence number of the next block wanted
 ld_ev = $0f             ; flags of blocks completed (or-ed together)
+hseed = $69             ; a block's header: its nine bytes' xor ($a5 up to 1.0-rc29, whose check byte
+                        ; was the data's xor, as the core block's still is)
+chkseed = $1b           ; ... its check byte's start: four different pairs of bits
 
 ; games may use $10-$8f
 gm_zp = $10

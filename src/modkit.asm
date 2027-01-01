@@ -39,6 +39,8 @@ music_stop = $c006              ; the built-in player's stop
 fstep = 8                       ; the fade: ticks a volume step (16 x 8: 2.6 s at 50 Hz)
 gk_chain = $10                  ; header +28 (and +27) bit 4: a chain's music playing on
 music_flags = $c009             ; ... and flags: bit 0 leave voice 3 alone, bit 7 ntsc
+gk_moff = $0257                 ; $a5: S has turned the music off, for a chain's second module
+                                ; too (gk_musinit); a byte of the scratch page
 
 ; gk_bord  the border = a, unless it is the loader's (ld_state bit 5:
 ; -showstripes, the loading lines on through the module)
@@ -58,6 +60,8 @@ gk_bord pha
 ; musicgo  start the song the tool chose (if any)
 musicgo lda #0
         sta musicon
+        lda gk_moff             ; off since the module before: until S
+        bne @x
         lda hsong
         bmi @x                  ; no music on this tape
         lda mflags
@@ -134,8 +138,12 @@ soundkey
         beq @on
         jsr mstop
         dec musicon             ; (0)
+        lda #$a5
+        sta gk_moff
 @x      rts
-@on     jmp musicgo
+@on     lda #0
+        sta gk_moff
+        jmp musicgo
 
 ; ------------------------------------------------------------
 ; readfire  fire on joystick port 2 (or the debug autopilot)

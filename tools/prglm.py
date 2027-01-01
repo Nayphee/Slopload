@@ -27,6 +27,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lmreloc as LR  # noqa: E402
 
 
+VECTORS = 0xfffa                # the 6510's: a module's memory ends before them
+
+
 class Fail(Exception):
     pass
 
@@ -60,6 +63,9 @@ def make(mains, lowers=()):
         for j, (other, o) in enumerate(parts[:k]):
             if at < other + len(o) and other < at + len(body):
                 raise Fail(f"programs {j + 1} and {k + 1} are in the same memory (${max(at, other):04X})")
+    # (no mastering tool takes a module that has the vectors, $FFFA on)
+    if not 0 < struct.unpack_from('<H', d, 10)[0] <= VECTORS or a + len(d) > VECTORS:
+        raise Fail("its header's +10, the end of what it uses, is $FFFA at most (LMFORMAT.md), and it ends there")
     if not lowers:
         return LR.join(parts), parts, None
     lowers = list(lowers)

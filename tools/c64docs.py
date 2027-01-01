@@ -117,6 +117,8 @@ def code(line):
         cut = WIDTH if first else WIDTH - 2
         if len(line) > cut and ' ' in line[cut // 2:cut + 1]:
             cut = line.rindex(' ', 0, cut + 1)
+        elif len(line) > cut and ',' in line[cut // 2:cut]:     # (a list: after a comma, no number cut in two)
+            cut = line.rindex(',', 0, cut) + 1
         out.append(('' if first else '  ') + line[:cut].rstrip())
         line, first = line[cut:].lstrip(), False
     return out
@@ -134,7 +136,7 @@ def render(md):
         if ln.strip().startswith('<!--'):
             mark = ln.strip()
             i += 1
-            if mark == '<!-- prglm.bas -->':    # (110 lines of BASIC of 80 columns: it is on the disk)
+            if mark == '<!-- prglm.bas -->':    # (130 lines of BASIC of 80 columns: it is on the disk)
                 while not md[i].startswith('```'):
                     i += 1
                 i += 1
@@ -144,7 +146,7 @@ def render(md):
                 blank()
                 out += [(CODE, x) for x in ('LOAD"PRG-LM",8', 'LIST')]
                 out += [(TEXT, x) for x in wrap('(The listing itself is not in these notes: the program is on'
-                                                ' this disk.)')]
+                                                ' the tools disk, and on the .d81.)')]
                 out.append((TEXT, ''))
             continue
         if ln.startswith('```'):

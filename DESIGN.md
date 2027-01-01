@@ -66,7 +66,7 @@ writes a shorter pulse: 168 cycles is the floor with the screen off.
 | pulse lengths | fixed | fixed per speed | per block: the quickest set that keeps the speed's margin |
 | timing | CIA1 TA high byte | CIA2 TA->TB chain | CIA2 TA->TB chain |
 | speed setting | fixed | measured on the pilot | measured on every block's pilot, then tracked pulse by pulse |
-| block check | XOR, last block only | XOR at the end | XOR per block, header check |
+| block check | XOR, last block only | XOR at the end | a sum per block, header check |
 | errors | — | red border, stop | rewind a little and press play: blocks carry sequence numbers |
 | CPU left to the foreground | most | none | at least what the module asks for, in every frame |
 
@@ -207,6 +207,32 @@ a late status split is still unseen:
 | random program | 192 | 189 |
 | all-zero program | 218 | 205 |
 
+A tune with a long play call is the other thing that makes a frame late.
+It plays after the split, and at 3,300 cycles or more on NTSC (speed 13)
+it runs on into the next picture, to about line 40 and at times 80. That
+frame does its vertical blank's work at once. Its tick may copy seven rows
+into the hidden buffer and then draw the bird's block, up to 85 lines
+more. Where that would run past the split, the status rows would show in
+the sky's blue for a frame. So the block is drawn only from above line
+160 (`birdlate`). Later, the field's scroll and the bird both stay as
+they are for a frame, and move two steps in the next: the game loses no
+speed. A tick that swaps the buffers copies nothing and always draws. With
+the slowest tune a module takes, 3,700 cycles, the picture waits like that
+in one frame of nine (at speed 5 one in 22), at 3,300 one in 32, on PAL
+never (`tests/fieldcheck.py`, `tests/roundcheck.py --heavy 3690`).
+
+The status line comes after the tick, and is drawn only from above line
+166: a new cell of its bar takes up to 20 lines with the loader at its
+busiest (a program of zeros), a tape error's text 60 and the whole line,
+after an error, 80. Past that line it waits, four frames at most
+(`--error`, `--zeros`). The best score is compared and drawn as the bird
+lands, not in the tick of the hit.
+
+The first rule tried left out a whole tick when it would begin too late.
+The game then ran a tenth slower with the slowest tune, stood still while
+a SID tune faded out (its calls take 2,900 cycles more, `src/fadekit.asm`:
+every frame began late), and a program of zeros still broke it.
+
 ## 5. Tape format
 
 A pulse is the time between two falling edges of the cassette signal, in
@@ -271,10 +297,10 @@ by another look and not by the write.
   | 5 | flags: $01 module complete, $02 main part complete, $80 last, $08 stores under I/O, bits 4-5 the set (m − 2), $40 prefix code |
   | 6 | sequence number |
   | 7 | progress (0-255) at the block's start |
-  | 8 | check: $A5 XOR bytes 0-8 = 0 |
+  | 8 | check: $69 XOR bytes 0-8 = 0 ($A5 up to 1.0-rc29) |
   | body: pad | one byte in the longest pulses, thrown away: the header's set-up (~310 cycles) runs over its first edge |
   | body: data | XOR key applied |
-  | body: check | XOR of the data |
+  | body: check | $1B, and each byte of the data and 1 more, summed (up to 1.0-rc29 the data's XOR) |
 
 **The decoder** (`src/core.asm`, an interrupt per edge):
 ```
@@ -285,7 +311,7 @@ maps it to the class. Class k is read for anything from (m + 2k − 1)h to
 (m + 2k + 1)h: ±h.
 
 **A gap in a block** (1.0-rc25). The tape stopped in a block and started
-again leaves noise in the rest of it, and one XOR byte takes noise for a
+again leaves noise in the rest of it, and one check byte takes noise for a
 good block one time in 256: up to 1.0-rc24 a stop slipped through about
 once in 500 (11 of 6,000 stops in the model), with no TAPE ERROR and a
 damaged program. A real stop always has one long gap, and the
@@ -301,9 +327,32 @@ spare (section 6). The header has its look before anything in it is used
 noise fitted could have the block stored anywhere until its end, over
 blocks already in and not on the tape again after a short rewind. Stage 1 and the level loader poll the tape and have the
 time: they look at each pulse's count itself (11: run out, or not begun)
-and turn back at once. What is left to the XOR byte alone is damage with
-no gap in it. A tune that read $DD0D as it plays would clear the bit too:
+and turn back at once. What is left to the check byte alone is damage with
+no gap in it (next). A tune that read $DD0D as it plays would clear the bit too:
 such a read is taken out of it (section 8, SID tunes).
+
+**An edge lost, or one too many** (after 1.0-rc29). A dropout can take one
+edge from the tape, or leave one that isn't the tape's: two pulses are
+read as one, or one as two, no gap among them. Every pulse after it moves
+by one place, so nearly every byte after it is wrong, and one byte of
+check should let one such block in 256 by. The data's XOR let far more
+by in a block of one byte repeated, as a program's empty memory is (the
+pulses of a byte the same four over and over): each byte after the edge
+is then wrong by the same bits, which cancel in pairs, and the check
+byte, itself 0 or one of the same bytes, moves along with them. With a
+module at speed 5, 12% of the blocks of zeros and 10% of those of $FF
+were taken for good ones, and as many at the slow speeds without one (`tests/randomload.py` found it: a program of
+zeros under a module, started with 36 bytes wrong). The check is now a
+sum: $1B, and for each byte the byte and 1 more (`adc` for `eor`: the
+carry is set whenever a byte is complete, so it costs no cycle and no
+byte). Errors in step add up instead of cancelling, and a start of four
+different pairs of bits (00 01 10 11) is no other value moved by a
+place. Of 2,800 such blocks in the model 5 were
+taken now, fewer than one in 256. The header's own XOR stays: its nine bytes are never a run.
+Its value says which check byte the block has ($69 a sum, $A5 an XOR), so
+the tools read tapes of both kinds; the level loader's files have the
+same change ($96 for $5A). The core block's check stays an XOR: stage 1
+has no byte to spare, and the core is no run of one byte.
 
 **Speed tracking.** A pulse of nominal length sits on the boundary
 between two timer-B counts, so each data pulse votes "late" (on or past
@@ -331,7 +380,7 @@ gap's check. A sync's interrupt is 153 cycles and the 13 of an NMI
 (11 less the pulse's quanta) on the border at every edge: a band for
 each pulse, its colour by pulse length. `-stripes STYLE` uses
 `core_stripes`, built from the same source with `lda stab,x : sta
-$d020` and a 12-byte colour table the tool fills (1,011 bytes). The
+$d020` and a 12-byte colour table the tool fills (1,013 bytes). The
 lookup costs 4 cycles: its worst path is 168, so the tool raises the
 shortest pulse to 172 with the screen off and 212 with a module (checked by
 `tests/irqcycles.py`).
@@ -367,12 +416,12 @@ rainbow, the next pulse's line used to draw over it.
 | $02-$03 | `ld_state`, `ld_progress` (for the module) |
 | $04-$0F | loader |
 | $10-$8F | module (the music player uses $70-$7F) |
-| $0200-$0258 | free for the module: the BASIC input buffer, which the program's start never reads (Crossy-Load keeps a buffer, two tables and four variables at $0200-$0254) |
+| $0200-$0258 | free for the module: the BASIC input buffer, which the program's start never reads (Crossy-Load keeps a buffer, two tables and six variables at $0200-$0256; $0257 is the kit's `gk_moff`: $A5 once S has turned the music off, which a chain's second module goes by) |
 | $0259-$02BC | KERNAL variables, kept for the program's start: a tune may write $0281-$02A5 (one HVSC tune in fifty does, mostly the screen's page), so with one that does they load again after it, 37 bytes as a cold start leaves them; the same for one that writes any of $B0-$C7: $B2-$C0, 15 bytes as a `LOAD` from tape leaves them |
 | $02BD-$03FA | stage 1 (only until the core runs), but for its last 7 bytes, $02F9-$02FF: the exit's ioinit and RESTORE release (`s1ioi`), kept to the end |
-| $0334-$0370 | exit code (copied there at the end) |
-| $0400-$07FA | core (in the default screen's memory; the module shows its own) |
-| module's claim | Flappy-Load $E000-$FBFF, Crossy-Load $CAEA-$CFFE and $E000-$FFF9, a tune in SlopLoad's player at $C000 (the demos: to $CA87) |
+| $0334-$0373 | exit code (copied there at the end) |
+| $0400-$07FC | core (in the default screen's memory; the module shows its own) |
+| module's claim | Flappy-Load $E000-$FBFF, Crossy-Load $C8C0-$CFF5 and $E000-$FFF1, a tune in SlopLoad's player at $C000 (the demos: to $CA87) |
 | $FFFA-$FFFF | interrupt vectors in RAM |
 
 The program can use $0801-$FFF9: 250 disk blocks of 254 bytes. Bytes
@@ -380,7 +429,16 @@ inside the module's (and music's) claim go into blocks read after the
 module has stopped. The motor is stopped while the player finishes; the
 blocks after the stop have a 2-second pilot for the deck to get back up
 to speed. A CD or MP3 player can't be stopped: `-nomotor` ends the
-module as soon as the rest has loaded instead.
+module as soon as the rest has loaded instead. It also puts $9800 pulses
+of leader (15.2 seconds) between the KERNAL header and stage 1's block,
+where the KERNAL writes $1500. The KERNAL stops the motor when it has
+the header, prints FOUND and waits until $A1, the clock's middle byte,
+is three on (its `adc #2` finds the carry set), so 512 to 768 jiffies,
+8.5 to 12.8 seconds, unless a key of the STOP key's column is down; then
+it starts the motor and listens after another 0.33 seconds, 870 pulses,
+which is why `-leader` below that never loads (2000 is its least).
+Measured in `tests/c64emu.py` with a player that runs on: $8000 pulses
+don't load, $9000 do, on PAL, NTSC and a C128.
 
 RESTORE is locked out from stage 1 to the program's start: stage 1
 points the KERNAL's NMI vector ($0318) at an `rti` and enables cia2's
@@ -396,6 +454,33 @@ ioinit: ioinit (the masks off, the timers stopped), then a read of
 $DD0D, which clears the pending interrupt and frees the line for the
 program. (TND's Loader Game Tape Master Kit 3 locked RESTORE out the
 same way, with no release.)
+
+**The screen at the end.** Three things could show for a frame or more
+up to 1.0-rc26, each found or checked by `tests/exitcheck.py`, which looks
+at every frame from the module's end to the program's first instruction:
+
+- The core is in the default screen's memory, and the KERNAL's CINT sets
+  the VIC up ($E5A0: the screen on) before it clears the screen, about a
+  frame's work: the core showed as characters. The exit stub calls $E51B
+  first, CINT past its VIC set-up, with the screen still off: it clears
+  the page $0288 names. Then CINT, whose own clearing changes nothing
+  that shows. ($E51B is the same in every C64 KERNAL VICE has, and in the
+  C128's.) $0288 is set only at the reset, so 1.0-rc27's exit cleared
+  whatever page a POKE had left in it, spaces over the program just
+  loaded, and CINT before it always had: the stub calls $FD90 first, the
+  end of RAMTAS, which sets the RAM's start and top ($0282 = 8) and $0288
+  = 4 and is at the same place in all of them. The core has no byte left
+  for it in its effects build (1,024 of 1,024).
+- The VIC looks at the screen's on bit twice in a frame: on line 48 for
+  the bad lines, and on line 51 to open the border. Turned on between the
+  two, it shows a frame with no characters read, the byte at $3FFF all
+  over: black bars. The stub waits for line 256 (bit 7 of $D011) before
+  CINT.
+- `gend` waits for line 256 too before the screen goes off after a
+  module: `$0B` in $D011 also ends the bitmap mode, and in mid-picture the
+  rest of that frame was drawn as characters. Most modules end where their
+  frame does, below the picture; a tune with a time of its own can end one
+  anywhere.
 
 ## 8. Module interface
 
@@ -550,7 +635,10 @@ field stood still a frame at every row. Creeping, it waits for the next
 creep's step as it always has: asked at once, it crept 8 pixels in 7
 steps, a seventh faster, and caught a walking hen sooner
 (`tests/crossywalk.py` found it). If the other buffer isn't ready, the
-camera waits. In 600 frames of hopping and steering on PAL, the field
+camera waits. Where the step itself ends late (past line 185, NTSC 160:
+a tune with a long play call, the loader busy), the switch and the hen
+are left for the next frame (`bready` 3: the row is drawn, not shown
+yet). In 600 frames of hopping and steering on PAL, the field
 stands still in 3% of the frames the camera chases her (27% before), on
 a C128 9%, and on NTSC little more than its held sixth.
 
@@ -588,21 +676,43 @@ own picture each frame). Now:
   split clears the VIC's raster latch (`$D019` = 1). From then on `beam`
   reads 255 once line 251 has passed, even after the line count has gone
   back to 0. No interrupt is used: `$D01A` stays 0.
-- A tick that would start past line 150 (NTSC 115) is held, as NTSC's
+- A tick that would start past line 205 (NTSC 185) is held, as NTSC's
   sixth is. The game loses a 50th of a second; the picture stays right.
+  (It was line 150, NTSC 115. A tune whose play call takes 2,000 cycles
+  or more, the loader busy at speed 5, then held nearly every tick: the
+  game ran at a sixth of its speed on NTSC, and with 3,600 cycles on PAL
+  it all but stood still. What made the later line safe is the next
+  points' work: whatever a late tick has no time for is owed, and the
+  next frame does it instead of a tick.)
 - `lanedraw` starts no lane past line 150 (NTSC 130); in a held frame,
   180. A rail lane whose warning flash only changes colour waits a tick
   when time is short.
 - The hidden buffer's work (`bgtail`) stops when `beam` says the frame is
   over. `lanevb` gives way to it while the buffer isn't ready.
-- The hen's block waits for the next tick when it would start past line
-  250 (NTSC 200): with her render it can take 100 lines. She is then a
-  frame behind, as she already is when a lane is redrawn under her. On
-  NTSC this was the last cause of missed frames: a full tick started just
-  before line 115 (the lanes, a train drawn late, then the hen) ran into
-  the next frame's top about once in 600 frames of nonstop hopping. She
-  now waits in about 6% of NTSC's ticks hopping nonstop while the program
-  loads, and never on PAL.
+- The hen's block waits when it would start past line 205 (NTSC 185):
+  with her render it can take 100 lines. She is then a frame behind, as
+  she already is when a lane is redrawn under her. The block is owed
+  (`hlate`): if the next frame is late as well (past line 150, NTSC 130),
+  it draws her in place of a tick, and the frame after has a tick again.
+- The status line, last in the frame, draws the bar's next cell at any
+  time (up to 20 lines). A tape error's text and the whole line after it
+  take up to 80, so they start before line 251 (NTSC 222) or wait for a
+  later frame: up to 18 frames, a third of a second, with the slowest
+  tunes. Drawn regardless, they ended as low as line 58 of the next
+  picture.
+- In the hen's own lane, a character is kept from her nine cells by its
+  column (`putc`). It read each cell and looked for her characters
+  there, twice as slow: with her on one of four logs and a program of
+  zeros, the lane took 96 lines, and NTSC's blank has room for 82 before
+  the split. Now 79.
+- A point draws its three digits, not the whole top row, and a new best
+  score is drawn at GAME OVER, when nothing moves: both were 25 lines or
+  more on top of a tick that may be one of the longest.
+- On NTSC a train whose turn comes past line 231 is owed too (`tlate`),
+  and drawn by the next frame before any tick: a train takes up to 57
+  lines, and two trains' work after a slow play call ended on line 58 of
+  the next picture. A train is drawn as its two ends, a cell further each
+  tick, so a draw simply left out would leave cells of it behind.
 - A frame whose work ends in the next frame's top border (before line 41)
   does that frame's vertical blank work at once, rather than missing it.
 
@@ -638,8 +748,8 @@ copy at $CAEA. Setting up runs once, from screen a's rows 6-24
 (`boot.asm`, at $E500): nothing writes there until it is done (it draws
 the play field in buffer b), and its last step (`inidone`) clears them.
 That made the room for the row copy; `tools/build.py` checks it ends
-before the screen's last 24 bytes, which hold tables. 40 bytes are spare
-at the top, 74 in the second part.
+before the screen's last 24 bytes, which hold tables. 4 bytes are spare
+at the top, none in the second part.
 Characters 125-127 are never shown: they hold the hen's state on show
 (`hshown`), the road speeds and `putv`'s addresses, with 1 byte spare.
 
@@ -694,7 +804,9 @@ were (a user's real C64, Battle Royale loading). Now:
   end piece there (`crossycheck.py` found it).
 - `lanevb` draws the lanes furthest behind in the vertical blank while
   the beam is below the picture (each started between lines 200 and 290,
-  so it is done before the split). NTSC's blank is too short to look for
+  so it is done before the split; a lane of four objects by line 277: 29
+  lines an object have been measured, loading a program of zeros, and
+  ones started by line 280 ended as late as 87). NTSC's blank is too short to look for
   them first, so the tick picks the first one (`lanepick`, kept in
   `vbpick`) and the blank starts drawing at once. There, a draw moves a
   lane one pixel (`vb1`: about 3 cells an object, at most 63 lines) and
@@ -709,11 +821,12 @@ were (a user's real C64, Battle Royale loading). Now:
   the cut. The camera starts four rows further down (`cutrows`), so the
   start lanes keep their places on screen, and every write to a row that
   isn't there goes to a 40-byte buffer at $0200 (with `rowcol` and
-  `ldrawn` and four variables after it, to $0254: the room the code
-  needed).
+  `ldrawn` and seven variables after it, to $0258, all but $0257, the
+  kit's: the room the code needed).
 
 `tests/lanelag.py` measures how far each lane on show is drawn behind:
-at most 4 px on PAL in normal play, and 11-28 px with the hen hopping
+at most 4 px on PAL in normal play (5 now and then; 5 to 9 with a tune of
+2,000 cycles a call), and 11-28 px with the hen hopping
 forward nonstop (the screen scrolling every tick; it varies from run to
 run), 17-26 px on a C128. On NTSC, whose frame has the least time, up to
 23 px in normal play and 32-53 px hopping nonstop, a lane staying behind for seconds at a time (before:
@@ -840,10 +953,10 @@ self-modified `STA $FFFF` whose place differs between the cores
 ($0615-$061C), so a module can't watch it there; and the core has no
 bytes to spare for a store of its own (nor should every tape's tune
 lose voice 1 to it). What every core does keep, in the same zero page,
-is the block's running XOR (`ld_chk`, $07, for the check byte) and the
+is the block's running sum (`ld_chk`, $07, for the check byte) and the
 bytes left (`ld_cnt`, $08): when `ld_cnt` has moved since the module
-last looked, `ld_chk` XOR the value it last saw is the byte just stored
-(two at once if it looked too late: their XOR). PETSCII-Load's frame
+last looked, `ld_chk` less the value it last saw and 1 is the byte just
+stored (two at once if it looked too late: their sum). PETSCII-Load's frame
 spends most of its time in two waits, for the vertical blank and for
 the scroller's split lines, so `screech` is called in their loops: 18
 cycles when off, about 40 when a byte came, many times a byte (one
@@ -863,14 +976,14 @@ second module (`-musicstart second`).
 while the program loads. The user's case was a PETSCII screen with a
 scroller and counter while a picture loads, then the picture. The
 loader core didn't change; the core has 2 to 23 bytes free in its four
-pages, too few for anything.
+pages, too few for anything (none in its effects build since 1.0-rc28).
 
 - **The switch is a module to the core.** The tool assembles
   `src/chain.asm` (112 bytes then; 136 at $0378 since it copies a staged
   screen: "A module that moves", below) for A and B's entry points and
   loads it with A's parts. The tape buffer is free once the core runs:
   stage 1's header part ran there, and the core's exit stub, copied to
-  $0334-$0371, goes there only after the modules have stopped. The
+  $0334-$0373, goes there only after the modules have stopped. The
   core's `pt_init` is A's init, `pt_frame` and `pt_stop` the switch's.
 - **The signal is a block flag.** The core ORs every good block's flags
   into `ld_ev`, and bit 2 was spare: B's last block carries `f_chain`
@@ -879,10 +992,14 @@ pages, too few for anything.
   so from the next frame the core calls B directly and the switch isn't
   run again. It writes the program's step into `pt_step` and 0 into
   `ld_progress`; the program's first block comes 0.08 s later with its
-  own progress byte. In the vertical blank it turns the screen off and
+  own progress byte. In the vertical blank it makes the screen black and
   puts the sprite registers and `$D016` back to the KERNAL's values. It
-  calls B's init, which expects the screen off, as after the boot phase,
-  then B's frame. Its `stop` is B's, or A's if the program is in before
+  calls B's init, then B's frame. (Black by `$D011` = `$7B`, extended
+  colour and bitmap mode together, since 1.0-rc28: up to then the screen
+  went off, and with `-showstripes` the loader's lines, which a screen
+  that is off lets show all over, crossed the window for the one to five
+  frames of B's init. A module's init leaves `$D011` alone for the same
+  reason, and has no sprite on yet.) Its `stop` is B's, or A's if the program is in before
   the switch (it never is: the tool refuses a chain where none of the
   program loads while B runs).
 - **Progress.** While A runs, the core's step is B's parts' (`pt_step`
@@ -1045,7 +1162,12 @@ the tune at random. If the SID's bytes differ, the tune reads memory it
 never sets, and the tool says so. A CIA-timed tune's timer latch (or the KERNAL's
 $4025) gives its rate; the period between calls is kept in 1/64 raster
 lines for PAL and NTSC, so the show module calls it at the right line
-and a PAL tune keeps its tempo on NTSC (five calls in six frames).
+and a PAL tune keeps its tempo on NTSC (five calls in six frames). The
+next call's place is a sum of 16 bits, a frame being 19,968 of the
+65,536: a period of more than about 2.3 frames (under 22 calls a second)
+can carry out of it, and the frame taken off then puts it right (a carry
+that was dropped up to 1.0-rc27: 16 calls a second came out as 20 on PAL
+and 71 on NTSC).
 
 `tools/sidreloc.py` traces which bytes are high bytes of addresses inside
 the tune: absolute operands (and operands the tune writes itself, back to
@@ -2218,10 +2340,14 @@ pilot measured. What a resident loader adds is a header (a number, an
 address, a length, a key) and manners: no zero page, `$01`, `$D011`,
 `$D015`, `$D020` and the interrupt flag put back, CIA 1's timer A and
 mask not touched (a write of `$7F` to `$DC0D`, as stage 1 does, would
-take a game's interrupt away for good: the mask can't be read back). It
+take a game's interrupt away for good: the mask can't be read back). The
+ROMs stay as the game has them and only the I/O and the motor are
+switched: with them out, RESTORE's NMI went through whatever RAM has at
+`$FFFA` (a crash with the KERNAL in the game, up to 1.0-rc27), and CIA
+2's interrupts, off by the same `$7F`, never come. It
 is assembled where the game wants it, at mastering, as the show module
-is. Its nine header bytes xor to `$5A` where a block's of the main load
-xor to `$A5`: neither loader can take the other's header, and the tool's
+is. Its nine header bytes xor to `$96` where a block's of the main load
+xor to `$69` (`$5A` and `$A5` up to 1.0-rc29): neither loader can take the other's header, and the tool's
 own check of the main load stops where the files begin (a run of one
 dibit in a level's data would otherwise look like a pilot to it one time
 in 256). Data that looks like a pilot can fool the level loader into
@@ -2292,7 +2418,8 @@ Three facts shaped it.
   and 52. At speed 0 the pulses are then at the longest the pilot
   window takes (h 124), and stage 1's part has ±72 left for the deck.
 - **No bytes to spare where the code would go.** Stage 1's header part
-  fills the tape header's 171 bytes; the effects core fills its 1,024.
+  fills the tape header's 171 bytes; the effects core has none of its 1,024
+  left.
   And SlopLoad 64 makes its cores from the one it carries by changing
   bytes in place, so a core that grew would move everything it knows.
   So the loader's code is not changed at all. Black costs nothing: with

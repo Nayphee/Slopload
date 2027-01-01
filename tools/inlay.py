@@ -152,7 +152,7 @@ def programs(path):
             raise Fail(f"{path}: \"{name}\" doesn't decode ({what} fails its check): the tape is damaged")
         end = found[last]['pulse']
         out.append(dict(name=name, start=sum(p[:at]) / T.PAL_HZ, seconds=sum(p[at:end]) / T.PAL_HZ,
-                        blocks=last, good=True))
+                        blocks=last, good=True, align=False))
         at = end
         # ALIGN continues with a test signal and a pause after its last
         # data block. Find the following leader on the recorded tape.
@@ -160,7 +160,14 @@ def programs(path):
             at = rom[4 * len(out)][0]
             while at > end and 0x24 <= p[at - 1] // 8 <= 0x36:
                 at -= 1
+            out[-1]['align'] = name == 'ALIGN' and sum(p[end:at]) / T.PAL_HZ > S.ALIGN_GAP
     return out, sum(p) / T.PAL_HZ
+
+
+def games(side):
+    """a side's programs without SlopLoad's own ALIGN (-align's), which the
+    list shows, since the player loads it, and the numbers leave out"""
+    return [p for p in side['programs'] if not p.get('align')]
 
 
 # ---------------------------------------------------------------- the counter
@@ -543,7 +550,7 @@ def inside(g, o, sides, counter, ttf):
         wt = max(sheet.width('loads in', mm - 0.3, small=True), sheet.width('00:00', mm, small=True))
         wide = max(sheet.width(n, mm, small=True) for n in names)
         top = max(sheet.width(f"SIDE {s['side']}", mm + 0.4) + px(2.0)
-                  + sheet.width(f"{len(s['programs'])} programs, {mmss(s['seconds'])}", mm, small=True) for s in sides)
+                  + sheet.width(f"{len(games(s))} programs, {mmss(s['seconds'])}", mm, small=True) for s in sides)
         if need <= y1 - y0 - 2 * pad and c_name + wide + px(mm * 0.8) <= c_time - wt and top <= fx1 - fx0 - 2 * pad:
             break
     else:
@@ -554,7 +561,7 @@ def inside(g, o, sides, counter, ttf):
     y = y0 + pad
     for s in sides:
         sheet.put('side', f"SIDE {s['side']}", mm + 0.4, fx0 + pad, y, black, side=s['side'])
-        n = len(s['programs'])
+        n = len(games(s))
         sheet.put('total', f"{n} program{'s' if n != 1 else ''}, {mmss(s['seconds'])}", mm, fx1 - pad, y, black,
                   small=True, align='r', side=s['side'])
         y += px(mm * 1.5)
@@ -610,8 +617,8 @@ def labels(o, title, sides, ttf):
         foot = y1 - px(5.5)
         left = x0 + px(3.0)
         if side in by:
-            n = len(by[side]['programs'])
-            what = (by[side]['programs'][0]['name'] if n == 1 else f"{n} programs") + f", {mmss(by[side]['seconds'])}"
+            n = len(games(by[side]))
+            what = (games(by[side])[0]['name'] if n == 1 else f"{n} programs") + f", {mmss(by[side]['seconds'])}"
             left = sheet.put('label-foot', what, 2.2, left, foot, (0, 0, 0), small=True, side=side)[2] + px(2.0)
         if o.get('publisher'):
             if sheet.width(o['publisher'], 2.2, small=True) > x1 - px(3.0) - left:
@@ -741,12 +748,12 @@ def make(out, taps, o):
             raise Fail(f"{path}: no such file")
         progs, total = programs(path)
         sides.append(dict(side=side, path=path, programs=progs, seconds=total))
-    count = sum(len(s['programs']) for s in sides)
+    count = sum(len(games(s)) for s in sides)
     title = o.get('title')
     if not title:
         if count != 1:
             raise Fail(f"{count} programs: the cassette needs a -title")
-        title = sides[0]['programs'][0]['name']
+        title = next(p for s in sides for p in games(s))['name']
     title = ' '.join(title.split())
     if not title:
         raise Fail("-title: it is empty")
@@ -807,7 +814,7 @@ def tool(argv):
                                          f"the two labels, {LABEL_W:.0f} x {LABEL_H:.0f} mm each"))
     print(f"  small text: {os.path.basename(r['font']) if r['font'] else 'the project font (no TrueType font)'}")
     for s in r['sides']:
-        n = len(s['programs'])
+        n = len(games(s))
         print(f"  side {s['side']} ({os.path.basename(s['path'])}): {n} program{'s' if n != 1 else ''},"
               f" {mmss(s['seconds'])}")
         for p in s['programs']:

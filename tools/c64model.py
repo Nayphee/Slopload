@@ -147,7 +147,7 @@ def choose_cyc(d, h_min, share, pmin=PMIN):
     percentage) the first that keeps the loader within it in every frame's
     worth of tape. Returns (its body's cycles as the candidates count them,
     h, m, prefix, key, body classes)."""
-    chk = T.xor_all(d)
+    chk = T.block_check(d)
     sets = S.block_sets(h_min, pmin)
     pkey = T.best_prefix_key(d)
     pcl = T.prefix_classes([0x00] + [b ^ pkey for b in d] + [chk])
@@ -735,11 +735,19 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
     strs = bool((showl or cycle) and g and smode not in ('flat', 'block'))   # (the cycle: the lines on)
     if strs and not g.get('bord', True):         # (the show module leaves it)
         raise Refused("the module keeps its border: the lines can't go on through it")
-    live = best_set(h_live, pmin_live, su['share']) if g else boot
-    stage_set = best_set(h_boot, PMIN, g['stage']['share']) if g and g.get('stage') else None
+    # phase 1's one set a speed. Phase 2 chooses each block's own (choose_cyc),
+    # as SlopLoad 64 does: a share no set has isn't refused there
+    def one_set(*of):
+        try:
+            return best_set(*of)
+        except S.Fail:
+            if phase == 1:
+                raise
+    live = one_set(h_live, pmin_live, su['share']) if g else boot
+    stage_set = one_set(h_boot, PMIN, g['stage']['share']) if g and g.get('stage') else None
     if ch:                                       # the second's blocks: the first's speed
         h_chain = min(S.H_MAX, S.ceil4(S.speed_h(speed) + g['cjit']))
-        live_c = best_set(h_chain, pmin_live, g['cshare'])
+        live_c = one_set(h_chain, pmin_live, g['cshare'])
     claims = su['claims']
     parts = su['parts']                          # the module's blocks: (addr, data, io)
     live_r, later_r = [(prg_addr, end)], []
@@ -867,7 +875,7 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
     done = 0
     later = chunks(later_r, prg, prg_addr)
     back = kernal_back(su['music'])     # (after them all)
-    if back and len(blocks) + len(lb) + len(later) + len(back) > 40:
+    if len(blocks) + len(lb) + len(later) + len(back) > 40:
         raise Refused("too many blocks")
     later += back
     for i, (a, d) in enumerate(lb):
@@ -880,7 +888,7 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
     for i, (a, d) in enumerate(later):
         blocks.append(dict(addr=a, data=d, flags=T.F_LAST if i == len(later) - 1 else 0, kind='later',
                            pilot_s=PILOT_RESUME if i == 0 else PILOT_RESTART,
-                           prog=0 if back and i == len(later) - 1 else 255))
+                           prog=0 if i >= len(later) - len(back) else 255))
     first_later = len(blocks) - len(later)
     for i, b in enumerate(blocks):
         b['seq'] = i
@@ -900,7 +908,7 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
             h, m = ll if running else boot
             pfx, key = False, T.best_key(b['data'])
             body = T.turbo_classes(bytes([0xff]) + bytes(x ^ key for x in b['data'])
-                                   + bytes([T.xor_all(b['data'])]))
+                                   + bytes([T.block_check(b['data'])]))
         b.update(set=(h, m), key=key, body=body, pilot=pilot_count(b['pilot_s'], h),
                  trailer=trailer_count(h, m) if stops or last else 0, bridge=not stops and not last)
         b['flags'] |= ((m - 2) << 4) | (T.F_PREFIX if pfx else 0)
@@ -926,8 +934,8 @@ def plan(prg_addr, prg, show='none', game=None, music=None, speed=0, start=None,
         put('pt_init', stg['init'], 2)           # until it hands over
         put('pt_frame', stg['frame'], 2)
         put('pt_stop', stg['stop'], 2)
-    put('x_run', 1 if run else 0, at=1)
-    put('x_jmp', start or 0, 2, at=1)
+    put('x_run', 0x20 if run else 0x2c)          # (jsr CLR, jmp RUN; or bit, jmp the start)
+    put('x_jmp', 0xa7ae if run else start, 2, at=1)
     put('x_port', 0x37, at=1)
     put('x_irq', 0x58)
     put('x_vt1', end & 255, at=1)

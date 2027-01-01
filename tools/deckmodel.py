@@ -267,7 +267,7 @@ class Reader:
     def _stat(self, p):
         k = WANT[self.i]
         self.pulses.append(p)
-        dev = p - self.nom[k]
+        dev = ((p - self.nom[k] + 32768) & 0xffff) - 32768      # (16 bits, as the C64's)
         d = clamp8(dev)
         if p < self.elo[k] or p >= self.ehi[k]:
             if self.errors < 65535:
@@ -500,6 +500,8 @@ def tool():
             if given.get(name, '').startswith('-'):
                 raise G.Refused(f"-{name} needs a file's name, not {given[name]}")
         jit = JITTER
+        if 'jitter' in given and 'write' in given:
+            raise G.Refused("-jitter goes with -read: the test tape is the same for every module")
         if 'jitter' in given:
             try:
                 jit = G.whole(given['jitter'])

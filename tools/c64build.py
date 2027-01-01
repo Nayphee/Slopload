@@ -90,7 +90,7 @@ def assets():
 def work_disk(path, kind='d64'):
     """a disk for the tests to work on: SlopLoad 64, the TAP writer,
     PETSCII-LM, SID-SLM, PICTURE-LM and PETSCII-ED with the demo files
-    (DEMOS) beside them, 650 of a 1541 disk's 664 blocks. Not one of the
+    (DEMOS) beside them, 661 of a 1541 disk's 664 blocks. Not one of the
     disks made here: on those the tools and the assets are apart. A test
     takes off what it doesn't use and puts its own files on"""
     if os.path.exists(path):
@@ -209,7 +209,7 @@ def payload():
     pages = (len(core) + 255) // 256
     assert pages == 4, pages
     for lab, at in (('pt_game', 0), ('pt_auto', 0), ('pt_init', 0), ('pt_frame', 0), ('pt_stop', 0),
-                    ('pt_step', 0), ('pt_strs', 0), ('x_run', 1), ('x_jmp', 1), ('x_port', 1), ('x_irq', 0),
+                    ('pt_step', 0), ('pt_strs', 0), ('x_run', 0), ('x_jmp', 1),
                     ('x_vt1', 1), ('x_vt2', 1)):
         out.append(f"c{lab} = {cs[lab] - 0x400 + at}")
     ss = S.sym('stage1')
@@ -306,7 +306,7 @@ def stripes_patch(cs):
     diffs = [(i, (b[i] - a[src(i)]) & 255) for i in range(len(b)) if src(i) is not None and a[src(i)] != b[i]]
     fields = {(sb[f] - 0x400 + at + k) for f, at, n in
               (('pt_game', 0, 1), ('pt_auto', 0, 1), ('pt_init', 0, 2), ('pt_frame', 0, 2), ('pt_stop', 0, 2),
-               ('pt_step', 0, 2), ('pt_strs', 0, 1), ('x_run', 1, 1), ('x_jmp', 1, 2), ('x_port', 1, 1), ('x_irq', 0, 1),
+               ('pt_step', 0, 2), ('pt_strs', 0, 1), ('x_run', 0, 1), ('x_jmp', 1, 2), ('x_port', 1, 1), ('x_irq', 0, 1),
                ('x_vt1', 1, 1), ('x_vt2', 1, 1)) for k in range(n)}
     assert not fields & {i for i, _ in diffs}, "core_stripes: a patched field moves by a delta"
     # one byte each: the gap from the last (6 bits) and the delta's code
@@ -374,7 +374,7 @@ def flat_patch(cs):
     diff = [(i, a[i] ^ b[i]) for i in range(len(b)) if a[i] != b[i]]
     fields = {(cs[f] - 0x400 + at + k) for f, at, n in
               (('pt_game', 0, 1), ('pt_auto', 0, 1), ('pt_init', 0, 2), ('pt_frame', 0, 2), ('pt_stop', 0, 2),
-               ('pt_step', 0, 2), ('pt_strs', 0, 1), ('x_run', 1, 1), ('x_jmp', 1, 2), ('x_port', 1, 1), ('x_irq', 0, 1),
+               ('pt_step', 0, 2), ('pt_strs', 0, 1), ('x_run', 0, 1), ('x_jmp', 1, 2), ('x_port', 1, 1), ('x_irq', 0, 1),
                ('x_vt1', 1, 1), ('x_vt2', 1, 1)) for k in range(n)}
     assert not fields & {i for i, _ in diff}, "core_flat: a patched field is one it changes"
     assert len(b) <= 1024 and len(diff) < 256
@@ -392,7 +392,7 @@ def flat_patch(cs):
 
 
 FX_FIELDS = (('pt_game', 0, 1), ('pt_auto', 0, 1), ('pt_init', 0, 2), ('pt_frame', 0, 2), ('pt_stop', 0, 2),
-             ('pt_step', 0, 2), ('pt_strs', 0, 1), ('x_run', 1, 1), ('x_jmp', 1, 2), ('x_port', 1, 1),
+             ('pt_step', 0, 2), ('pt_strs', 0, 1), ('x_run', 0, 1), ('x_jmp', 1, 2), ('x_port', 1, 1),
              ('x_irq', 0, 1), ('x_vt1', 1, 1), ('x_vt2', 1, 1))
 
 

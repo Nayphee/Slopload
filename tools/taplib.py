@@ -189,12 +189,14 @@ def rom_block(data, repeat):
     return out
 
 
-def rom_file(header, data, leader=0x6A00):
-    """A whole KERNAL file: header block twice, data block twice."""
+def rom_file(header, data, leader=0x6A00, gap=0x1500):
+    """A whole KERNAL file: header block twice, data block twice; gap: the
+    leader between them (0x1500: the KERNAL's own, for a deck the C64
+    stops while it waits at FOUND)."""
     out = [ROM_S] * leader
     out += rom_block(header, False) + [ROM_S] * 79
     out += rom_block(header, True) + [ROM_S] * 79
-    out += [ROM_S] * 0x1500
+    out += [ROM_S] * gap
     out += rom_block(data, False) + [ROM_S] * 79
     out += rom_block(data, True) + [ROM_S] * 78
     return out
@@ -413,7 +415,9 @@ TB_START = 11
 CAL_START, CAL_END = 16, 80       # stage 1: 64 pulses from $ff7f (src/abi.asm cal_end)
 CAL_LEN = 64                       # the core: 64 pulses, then again
 H_DEF = 122
-HEADER_SEED = 0xa5
+HEADER_SEED = 0x69                 # a block's header: its nine bytes' xor (src/abi.asm hseed)
+HEADER_SEED_XOR = 0xa5             # ... on a tape up to 1.0-rc29, whose check byte is the data's xor
+CHECK_SEED = 0x1b                  # what the check byte starts from (chkseed)
 
 F_GAMEREADY = 0x01
 F_MAINEND = 0x02
@@ -503,6 +507,12 @@ def header_bytes(addr, data_len, key, flags, seq, prog):
     for b in h:
         c ^= b
     return h + [c]
+
+
+def block_check(data):
+    """a block's check byte (src/core.asm, b_data): CHECK_SEED, and each
+    byte and 1 more, summed"""
+    return CHECK_SEED + len(data) + sum(data) & 255
 
 
 def xor_all(data):
@@ -637,7 +647,8 @@ def decode_turbo(pulses, start, s1_pages):
         if i is None:
             break
         hdr, i = dec.read_bytes(pulses, i, 9)       # 2 bits a pulse, m = 4
-        if len(hdr) < 9 or xor_all(hdr[:9]) ^ HEADER_SEED:
+        check = {HEADER_SEED: block_check, HEADER_SEED_XOR: xor_all}.get(xor_all(hdr[:9]))
+        if len(hdr) < 9 or not check:
             continue
         m = 2 + ((hdr[5] >> 4) & 3)
         pfx = bool(hdr[5] & F_PREFIX)
@@ -649,7 +660,7 @@ def decode_turbo(pulses, start, s1_pages):
             raw, i = dec.read_bytes(pulses, i, ln + 2, m, pfx)   # pad, data, check
         raw = raw[1:]
         data = bytes(b ^ hdr[4] for b in raw[:max(0, ln)])
-        ok = raw != b'' and len(raw) == ln + 1 and xor_all(data) == raw[ln] and not dec.gap
+        ok = raw != b'' and len(raw) == ln + 1 and check(data) == raw[ln] and not dec.gap
         found.append(dict(kind='block', addr=addr, data=data, key=hdr[4], flags=hdr[5],
                           seq=hdr[6], prog=hdr[7], ok=ok, gap=dec.gap, period=dec.period, pulse=i,
                           m=m, prefix=pfx))

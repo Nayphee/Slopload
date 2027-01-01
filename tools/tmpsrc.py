@@ -11,11 +11,14 @@ another assembler"):
   - .byte, .word and .text for byte, word and text
   - a name of its own for every @label (the scope's name and the
     label's, 15 characters at most)
-  - brackets round each product in a sum: it works a sum out from left
-    to right, * no sooner than +
+  - brackets round each product in a sum, inside brackets too: it works
+    a sum out from left to right, * no sooner than +
   - a line that fits one row of the screen: a list of bytes or words
     split to fit, and no comments
   - _ as C= and @ (PETSCII $A4)
+
+The source is one file: a line with incasm is refused (put that file's
+lines in its place).
 
 tools/c64build.py puts LMGUIDE.md's least module and Hello-Load on
 SlopLoad 64's assets disk this way (least.s, hello.s); tests/tmproute.py has
@@ -64,17 +67,33 @@ def respell(src):
 
     def local(sc, name):
         if (sc, name) not in names:
-            new, n = (sc + name[1:])[:15], 0
+            first = '' if sc or not name[1].isdigit() else 'l'  # (@3 before any label: a name starts with a letter)
+            new, n = (first + sc + name[1:])[:15], 0
             while new in used or new in MNEMONICS:
                 n += 1
-                new = f"{(sc + name[1:])[:12]}{n}"
+                new = f"{(first + sc + name[1:])[:12]}{n}"
             used.add(new)
             names[(sc, name)] = new
         return names[(sc, name)]
 
+    def inside(e):                              # what is in brackets: a sum of its own
+        out, depth, start = '', 0, 0
+        for i, c in enumerate(e):
+            depth += (c == '(') - (c == ')')
+            if c == '(' and depth == 1:
+                out, start = out + e[start:i + 1], i + 1
+            elif c == ')' and not depth:
+                out, start = out + expr(e[start:i]), i
+        return out + e[start:]
+
     def expr(e):                                # a product inside a sum: in brackets
         if any(quoted for quoted, _ in pieces(e)) or not re.search(r'[+-]', e):
             return e
+        if e.count('(') != e.count(')'):        # (half of an operand with a comma in its brackets: (ptr+2,x))
+            if re.search(r'[*/]', e):
+                raise SystemExit(f"tmpsrc: a product in a sum here: give it a name of its own (= above): {e!r}")
+            return e
+        e = inside(e)
         lead = re.match(r'#?[<>]?', e).group(0)
         # the sum's terms: cut at each + and - outside brackets
         terms, depth, start = [], 0, len(lead)
@@ -96,12 +115,12 @@ def respell(src):
             return False
         return lead + ''.join(sign + (f"({t.strip()})" if product(t) else t) for sign, t in terms)
     for ln in lines:
-        m = re.match(r'^(@?[a-z_][a-z0-9_]*)?(\s+(.*))?$', ln)
+        m = re.match(r'^(@[a-z0-9_]+|[a-z_][a-z0-9_]*)?(\s+(.*))?$', ln)
         if ln.startswith('*='):
             out.append(' *= ' + ln[2:].strip())
             continue
         if m is None:                           # (a capital, a label that starts with a digit)
-            raise SystemExit(f"tmpsrc: not a line of CBM prg Studio's, as the sources here are written: {ln!r}")
+            raise SystemExit(f"tmpsrc: a label is small letters, digits and _, a letter or _ first: {ln!r}")
         label, rest = m.group(1) or '', (m.group(3) or '').strip()
         if label and not label.startswith('@') and not rest.startswith('='):
             scope = label
@@ -113,6 +132,9 @@ def respell(src):
             out.append(f"{label} = {expr(rest[1:].strip())}")
             continue
         op, _, arg = rest.partition(' ')
+        if op in ('incasm', 'incbin') or label in ('incasm', 'incbin'):
+            raise SystemExit("tmpsrc: a source in one file is wanted, with each incasm's lines in its place:"
+                             f" {ln.strip()!r}")
         op = {'byte': '.byte', 'word': '.word', 'text': '.text'}.get(op, op)
         args = [expr(x) for x in commas(arg.strip())] if arg.strip() else []
         if op in ('.byte', '.word'):            # a line is one row of the screen: a list split to fit

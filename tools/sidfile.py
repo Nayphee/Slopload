@@ -111,6 +111,8 @@ def read(path):
         raise Bad(f"{path}: not a SID file (no songs in its header)")
     if songs > 256:
         raise Bad(f"{path}: not a SID file ({songs} songs in its header: 256 at most)")
+    if not 1 <= start <= songs:             # (the song it starts with not one of them: its first,
+        start = 1                           # as SID-SLM takes it)
     speed = struct.unpack('>I', d[18:22])[0]
     text = lambda a: d[a:a + 32].split(b'\0')[0].decode('latin-1').strip()
     flags = struct.unpack('>H', d[0x76:0x78])[0] if ver >= 2 and len(d) >= 0x78 else 0
@@ -301,6 +303,7 @@ def ranges(addrs):
 
 def main(argv):
     import fileguard as G
+    G.printable()
     try:
         o, files = G.arguments(argv, (), ('song', 'frames'), 1, 1, "sidfile.py tune.sid [-song N] [-frames 3000]") \
             if argv else ({'h': True}, [])

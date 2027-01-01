@@ -867,6 +867,11 @@ def tool(argv):
                 raise Bad("-seq needs one output file")
         elif len(argv) > 2 or (len(argv) == 2 and argv[1].startswith('-') and argv[1] != '-info'):
             raise Bad("expected an output file, -info or -seq FILE")
+        # what goes into a module isn't in a text file, nor in -info's list
+        seq, info = '-seq' in argv, len(argv) < 2 or argv[1] == '-info'
+        for k in opt:
+            if (seq or info) and opt[k] and k != '-screen' and not (info and k == '-font'):
+                raise Bad(f"{k} goes with a module (OUT.lm), not with " + ("-seq" if seq else "-info"))
     except Bad as ex:
         print(f"petscii: {ex}", file=sys.stderr)
         return 1

@@ -1,5 +1,423 @@
 # SlopLoad releases
 
+## 1.0-rc30 (2026-12-31)
+
+**The tape format has changed: a block's check byte.** A tape carries its
+own loader, so every tape made before still loads, and this release's
+tools read both kinds. An older release's DECK-CHECK and `-info` don't
+know the new one: rc29's DECK-CHECK says "THIS TAPE WILL NOT LOAD AS IT
+IS" of a good tape made now. Use this release's.
+
+**The loader**
+
+- **A program could start with wrong bytes after a dropout in its empty
+  memory** (every version). Where a program is one byte repeated (zeros,
+  $FF, a blank picture), one edge lost from the tape, or one too many,
+  could go unseen: the check byte was the XOR of the block, and errors
+  in step cancel in that. With a module, or at speed 0 and slower, about
+  one such block in eight was taken for a good one where one in 256 was
+  meant, and the program ran with up to 2 KB of it wrong and no TAPE
+  ERROR. The check is a sum now, as fast and no longer. In code, pictures
+  and other mixed bytes the old check found damage as well as the new.
+- The level loader (`-levels`) had the same, in files of two bytes in
+  turn, and has the same cure.
+
+**The modules**
+
+- **Crossy-Load jumped for a frame on the first NTSC C64s** (those of
+  1982, 262 lines a picture) with a slow tune and a long run of zeros in
+  the program (2 of the 60 starts tried): its loading bar's next cell was
+  drawn too late. It waits for the next frame then, as the status
+  line's text does.
+
+**The PC tools**
+
+- **A file's name that the screen can't show stopped the work** with a
+  Python traceback (every version): a letter that the output's character
+  set lacks (on Windows with the output sent to a file or another
+  program, or a plain ASCII terminal), or on Linux a name copied from a
+  disk with another encoding. `slopload.py` made no tape; `speedtest.py`,
+  `inlay.py`, `sidstrip.py`, `petscii.py`, `sidreloc.py`, `picturelm.py`
+  and `seamcheck.py` stopped too, most of them after writing their file.
+  Such a letter is written as `\u65e5` now.
+
+**The documents**
+
+- README.md: what to do at `?LOAD ERROR` after another program (sprites it
+  left on spoil the KERNAL's own loading), and that the first C64s sold
+  wait at `FOUND` for a key however long, which matters with a CD or MP3
+  player (`-nomotor`).
+
+**Tests**
+
+- `VICE_MORE` gives the tests' VICE more switches, for older C64s: the
+  first NTSC ones (262 lines), the Argentinian Drean, an old PAL one with
+  the KERNAL's second version. `petsciicheck.py`, `musicfirst.py` and
+  `swapcheck.py` know such a C64's frame.
+- `tests/randomload.py`, new: tapes made at random, damaged and rewound,
+  and games with `-levels` files anywhere, loaded in the tests' own small
+  C64. It found the check byte's fault. In the suite, with three loads on
+  the first NTSC C64s (593 cases now, 587 before).
+- `tests/mastercheck.py`: files with names the output can't show, edges
+  lost in blocks of one byte repeated, a tape as 1.0-rc29 made it.
+  `tests/emucheck.py`: DECK-CHECK on such a tape and on damaged ones. The
+  tests' C64 (`tests/c64emu.c`) has the VIC's raster flag and the
+  joystick for every test now.
+
+## 1.0-rc29 (2026-12-30)
+
+A further search for faults, in what the tests cover least: the games
+with a tune whose play call takes long (as they play, as they end, with
+S pressed), a module's memory before it is set, and the C64's editors
+and tools against models of them. The tape format and the loader are
+unchanged, but Crossy-Load, Flappy-Load and Mix-Load have changed: make
+a tape with one of them again to have these.
+
+**The modules**
+
+- **Crossy-Load slowed to a crawl with a slow tune** (every version).
+  With a tune whose play call takes 2,000 cycles or more, on a tape of
+  speed 5, it ran at a fifth of its speed on NTSC; with 2,700 at half its
+  speed on PAL, and with 3,600 it stood still there. The load was never
+  harmed. With 2,000 cycles it runs at nearly its full speed on NTSC now,
+  and with 3,600 at two thirds to three quarters of it. The demo tunes
+  gain too, at speed 5 on NTSC: 0.83 game ticks a frame, its full speed
+  there, for 0.75 to 0.77.
+- **Crossy-Load drew one lane that was never asked for in its first
+  frame**, in 5 of 12 starts on NTSC in the tests: the number of the lane to
+  draw was read before anything had set it. Second in a chain it could
+  also write one byte outside its memory, among the KERNAL's variables
+  (`$0259-$02C0`).
+- **Flappy-Load's sky flashed black for one frame as the load ended**, on
+  NTSC with any SID tune (one that isn't in SlopLoad's own player), on PAL
+  with one of 3,000 cycles or so. The last call of the fade ran on into
+  one more picture, which no frame of the game's drew the sky of. The
+  game now ends before that call.
+- **Crossy-Load stood still while the music faded out** (2.6 seconds) with
+  a SID tune of 2,000 cycles or more, and on NTSC ran at a fifth of its
+  speed then with any. On PAL it plays on, at half its speed at least; on
+  NTSC at two thirds or more, but a fifth still with the slowest tunes
+  (3,700 cycles).
+- **Crossy-Load's picture jumped 8 pixels for one frame during a tape
+  error** (every version, with any tune, PAL and NTSC): the error's text,
+  and the status line drawn again after it, made the frame's work run on
+  into the next picture. They wait for a frame with time for them now.
+  With a program (or a long part of one) of zeros it did the same every
+  few seconds with no tape error, on NTSC with any tune and on PAL with a
+  slow one: a crash, a point or the hen riding a log took too long.
+- **Flappy-Load's status rows turned the sky's blue for a frame** now and
+  then, on NTSC at speed 13 with a tune of 3,300 cycles or more (up to
+  one frame in a hundred): the tune ran so far into the next picture that
+  a long tick after it missed the split. Now the picture waits for that
+  one frame and moves two steps in the next; the game and the tune keep
+  their time.
+  With a tape error's text to draw after the tick it happened from 2,500
+  cycles on: the status line waits for a frame with time for it.
+- **Crossy-Load and Flappy-Load show a new best score a moment later**: at
+  GAME OVER, and as the bird lands, not at the hit.
+- **Mix-Load's hint was torn for one frame** as the stick first moved, on
+  NTSC with a tune of 2,000 cycles or more: it was drawn while the beam
+  was in its row. It is drawn in the vertical blank now.
+
+**Tests**
+
+- `tests/emucheck.py` plays each module (and a chain's second) through a
+  whole load at random, in memory at random: no byte of it read before it
+  is set, none written outside its own. 12 more cases, 45 in all.
+- `tests/fadecheck.py` (new) plays a game through the fade, counting its
+  ticks and its splits, and `tests/fieldcheck.py` (new) checks
+  Flappy-Load's field on show frame by frame. `tests/lastframe.py` and
+  `tests/screenon.py` take any tune (`--sid`). `tests/roundcheck.py` and
+  `tests/crossyprof.py` show tape errors (`--error`) and load a program of
+  zeros (`--zeros`). The second presses S as well (`--keys`), and counts
+  the frames between two splits by the clock: it saw only the raster
+  line, so a tick that ran on for whole frames passed.
+- The suite has 25 more (587): the last frames and the fade with SID
+  tunes; S, the counters and tape errors with slow ones; Crossy-Load's
+  frames timed with slow tunes on PAL, NTSC and the C128, with a floor
+  under the game's speed (`tests/crossyprof.py --ticks`); how far behind
+  its lanes are drawn (`tests/lanelag.py`); and Mix-Load with a slow tune
+  on NTSC. `--sid slow:N` makes a tune whose play call takes N cycles,
+  and `--seed` a run that can be had again.
+- `tests/crossyprof.py` times the split's store itself (an interrupt just
+  after it counted as a late one), and a frame whose work ends in the
+  next one's picture is a fault.
+- `tests/roundcheck.py` allows no frame without its split with a slow tune
+  either (three passed), and `tests/trackcheck.py` waits longer on a busy
+  computer.
+- `tests/jitter.py` missed its stopwatch's wrap in a pilot's first 16
+  pulses, and now and then said one edge was 80 to 112 cycles off: 52 at
+  most, as before.
+- `tools/deckmodel.py`, DECK-CHECK's arithmetic for the tests, takes a
+  silence in 16 bits, as the C64 does.
+
+## 1.0-rc28 (2026-12-30)
+
+A search for faults that are left: 400 random tapes loaded byte for byte
+on PAL, NTSC and the C128, 400 more as sound and 40 tape sides, 400
+damaged files, 410 random sessions with the C64's tools, every module's
+and chain's transitions frame by frame, and a fresh reading of the
+loader, the tools, the music and the documents. The tape format is
+unchanged, but the loader and the modules are part of the tape: make a
+tape again to have these.
+
+**New in 1.0-rc27, and gone again**
+
+- **SlopLoad 64: a name mistyped at line 3, with a long module (Crossy-Load,
+  a picture) and a tune chosen, damaged the module on the tape.** "File
+  not found" was said and the module stayed on the menu, but its length
+  was lost, and the player that starts the music first was put over a
+  part of it. If you mistyped a module's name in SlopLoad 64 1.0-rc27,
+  make that tape again.
+- **S in one tape's module kept the next tape's tune silent**, when both
+  were loaded without switching the C64 off: the mark that S leaves for a
+  chain's second module was still there.
+- **The level loader (`-levels`) never came back to a game that calls it
+  with all RAM switched in** (`$01` at `$34` or `$30`): it waited for the
+  bottom of the frame at a VIC it couldn't see.
+
+**The loader**
+
+- **A program with something where `$0288` points lost 1,000 bytes of
+  it** (every version). The end of a load clears the C64's screen where
+  the KERNAL has it, and a POKE, or a program run before, can have moved
+  it: to `$C400`, say, over a program that has just loaded there. The
+  loader puts the screen back at `$0400` first, and BASIC's start at
+  `$0800`.
+- **The level loader and RESTORE** (every version): pressed while a file
+  loads, with the KERNAL in the game, it crashed the game. It does what
+  it does in the game now.
+- **A chain's switch with `-showstripes` drew the lines over the whole
+  window** for one to five frames (every version): the screen went off
+  while the second module set itself up. It is black now, and the lines
+  stay in the border.
+
+**The modules**
+
+- **A tune played fewer than about 22 times a second played much too
+  fast** beside a picture or alone (every version): one of 16 calls a
+  second came at 20 on PAL and 71 on NTSC. Few tunes are that slow.
+- **Flappy-Load's status rows turned the sky's blue for one frame** as
+  the load ended, and as a chain went on to its second module. The loader
+  lets a module's last picture go to its bottom (1.0-rc27), and
+  Flappy-Load put its split at the start of the next frame, which never
+  came. The split is the last thing in the frame now; its time is the
+  same.
+- **A chain: with S pressed in the first module, a picture second started
+  the music again.** It stays off, as with a game second.
+
+**slopload.py**
+
+- **`-start` where the program can't be seen is refused.** With $01 at
+  $37 the C64 sees the BASIC ROM at $A000-$BFFF, the I/O at $D000-$DFFF
+  and the KERNAL from $E000: a program that starts there loaded whole and
+  then never started, without a word. The refusal names the `-status`
+  that shows the program.
+- `-start` at an address that nothing on the tape loads at is noted in
+  the report.
+- An option that needs a module (`-countdown`, `-waitgame`, `-timeleft`,
+  `-wait`, `-scroll` ...) is refused in the words of the command line:
+  "slopload.koa is a picture", "there is no -module here", and no longer
+  with a `-show` value nobody typed.
+- `-nomotor` on a tape side is refused with its own reason.
+- The report gives the fade's own length (0.3 to 7.8 seconds for a tune
+  that isn't played once a frame, where it always said 2.6), and
+  `-bootspeed` as it is used.
+- A tune refused beside a picture's `.lm` was said to play "with a
+  picture": it does with the picture's own file, and that is said.
+- A `.sid` whose header starts with a song it hasn't got plays its first,
+  as SID-SLM has it. Everything runs on Python 3.8 again.
+
+**The C64's tools**
+
+- **SID-SLM: a name that isn't on the disk lost the tune chosen before
+  it.** It stays, with its song and its calls. If the file read again for
+  a second `.slm` is another by the same name, it asks for the tune to be
+  chosen again.
+- **A file cut short by a full disk is scratched**, by every tool that
+  writes one, and no longer left there under the file's name.
+- SlopLoad 64: a .tap's name made from a tape name that starts with `$`,
+  `#` or `@` had it first too, which no drive takes; a drive switched off
+  between two files was reported as `00, OK`; and a name mistyped at line
+  4 (or RETURN alone there) asked how the program starts again, RETURN
+  putting `+SPACE` and `+BLOCKS` back to nothing.
+- PRG-LM: RETURN's empty name, or `""`, stopped it with an error; two of
+  its lines were too long to type in as printed (over 79 characters).
+- PAGES-LM: another drive typed with RETURN alone at the name was
+  forgotten. PICTURE-LM: a sprite's x of 512 to 575 was taken, as 0 to 63.
+- Two of SID-SLM's refusals ran over the end of the line.
+
+**Tests**
+
+- New: `tests/lastframe.py`, a module's last frame against the one before
+  it, and a chain's switch; `tests/leftover.py`, what one tape leaves for
+  the next. 31 more cases in the suite (562) with the level loader's
+  (`$01`, RESTORE), two slow tunes, Flappy-Load's time in a frame
+  (`tests/frametime.py`, a late split a fault now) and its rounds with a
+  heavy tune on NTSC; `tests/options.py` has 15 more and
+  `tests/emucheck.py` one more and five longer. Each fault above that a
+  C64 shows fails one of them with 1.0-rc27.
+
+**Papers**
+
+- MODULES.md: "The last frame", where a module's split goes; `init`
+  leaves `$D011` and the sprites to the first frame, since a chain's
+  second starts on a black screen that is on. A module that turns the
+  screen off in `init` still works.
+- Sizes, addresses and defaults that had moved on, in every document.
+
+## 1.0-rc27 (2026-12-30)
+
+The end of a load, looked at frame by frame after a report that garbage
+flashes up there, and then a sweep of everything else for faults. The
+tape format is unchanged, but the loader and the modules are part of the
+tape: make a tape again to have these.
+
+**The loader**
+
+- **Garbage characters showed for one to three frames just before the
+  program started**, on every tape, of every version. They were the
+  loader's own bytes: it sits in the screen's memory, and the KERNAL's
+  CINT turns the screen on before it clears it. The screen is cleared
+  first now, while it is off.
+- **A picture with a tune could end in the middle of a frame.** The rest
+  of that one frame then showed the picture's memory as characters. The
+  loader now waits for the bottom of the frame before it turns the screen
+  off, whatever the module.
+- **Black bars down the screen for one frame**, about one load in a
+  hundred, with a program that has something at `$3FFF`: the screen
+  turned on just as the beam came to the top of the picture. It comes on
+  at the bottom of a frame now.
+
+The program starts two or three frames later than it did (up to about 60
+ms). None of this could harm a load: the programs were right.
+
+To make room the start with RUN and the start of a machine code program
+(`-start`) are one piece of code now, and three things stage 1 has done
+already aren't done again. Every core is 2 bytes shorter than 1.0-rc26's,
+and SlopLoad 64, whose tapes have the same loader, has 2 bytes to spare.
+
+**Tests**
+
+- New: `tests/exitcheck.py`, every frame from a module's end to the
+  program's first instruction, with the beam on any line of the frame:
+  twelve cases in the suite, and four with SlopLoad 64's own tapes
+  (`tests/c64tool.py --exit`).
+
+### The sweep
+
+Each of these was seen to happen, fixed, and has a test that fails on the
+version before. Most are as old as the part they are in.
+
+**Tapes from a CD, an MP3 player or a PC**
+
+- **A tape played from one didn't load unless a key was pressed at
+  FOUND.** The KERNAL waits up to 13 seconds there with the datasette's
+  motor off, and a player that can't be stopped plays on past the loader.
+  `-nomotor` now puts 15 seconds of leader there (2 before), for ALIGN
+  too, and a `.wav` or `.mp3` made without it says so. On one made
+  already, press the space bar as soon as FOUND shows.
+
+**The level loader (`-levels`)**
+
+- **The game's picture was cut in the middle of a frame** as the loader
+  took the screen, and bars could show for a frame as it came back. Both
+  happen at a frame's bottom now. The loader is 394 bytes (378 before),
+  `$C000-$C189` with `-levelsat $C000`.
+
+**The modules**
+
+- **Flappy-Load's status rows flashed in the sky's blue** for a frame as
+  a round began. The new scene is drawn over several ticks now. Its score
+  went from 999 to 000; it stays at 999.
+- **Chute-Load, Squeeze-Load and Rubble-Load** could show their score or
+  message half written for a frame, on NTSC most of all.
+- **Crossy-Load got easy again after 256 lanes**, as at the start.
+- **Squeeze-Load's score** showed a letter for a digit past 9999. It
+  stays there now.
+- **The template** left the last round's ball on the screen.
+- **A chain: music turned off with S** in the first module came back in
+  the second. It stays off until S is pressed again.
+
+**SlopLoad 64**
+
+- **A program changed on the disk after line 1 read it** (longer,
+  shorter, at another address) was mastered with the old length or
+  address: a tape that loads wrong, or an error that came back at every
+  RETURN. It now says `THE FILE HAS CHANGED: CHOOSE IT AGAIN`. So with a
+  chain's two modules.
+- **A .tap that couldn't be finished** (a read error, the program gone,
+  a full disk) stayed on the disk cut short, and the next try was refused
+  because the file was there. It is taken off again.
+- **A drive gone between two blocks** could put the tape's bytes on the
+  screen, or leave the tool waiting for the keyboard. It says so and
+  stops.
+- **A mistyped name** at lines 1, 3, 4 or 5 lost what was chosen there
+  (at line 3 the second module too). Nothing changes now.
+- **A drive with no disk in it** was said not to be there. Its own words
+  are shown.
+- **A .tap's name the drive takes for something else** (`A,B`, `X*`) is
+  refused and asked again. A `-` alone isn't a speed, and the music's
+  start WITH THE SECOND MODULE is offered only when there is one.
+- Messages that ran into the screen's last column are shorter.
+
+**The other C64 tools**
+
+- **PETSCII-ED, PETSCII-LM, PAGES-LM and PICTURE-LM** showed a frame or
+  two of one screen's text in another's font or colours whenever a screen
+  took the menu's place. The screen is off for that moment.
+- **A name with the drive's own characters** (`A,B`) could open another
+  file to read, and what was written went nowhere, with no error. Every
+  tool that writes a file asks again, PRG-LM too, which also refuses the
+  name of a file it reads.
+- **A font whose file's name is one letter** crashed PETSCII-ED and
+  PETSCII-LM. In these and PAGES-LM a read error was called a wrong file.
+- **RUN/STOP held a moment too long** took DECK-CHECK's findings and
+  SID-SLM's `STOPPED` away before they could be read.
+- **SHIFT and C=** no longer change the tools' characters, and a long
+  message in PETSCII-LM's menu no longer runs into the last column.
+- **The TAP reader's and writer's times** were for PAL on an NTSC
+  machine, and the writer's border kept a colour after a tape.
+- **PRG-LM** lost everything to a drive that isn't there, and made
+  modules no mastering tool takes (an end past `$FFFA`).
+
+**The PC tools**
+
+- **`-info` called a good `-levels` tape damaged** when a level file's
+  pulses looked like a block of the program's.
+- **`-analyse` took one pulse set for another** on a capture with no
+  flutter that was a little off its speed: up to a sixth off, and a deck
+  file from it.
+- **`-leader` took 256 to about 860 pulses**, which no C64 loads: the
+  least is 2000 (0.8 seconds).
+- **The inlay tool** counted ALIGN as a program, and wouldn't take its
+  title from a tape of one program with `-align`.
+- **`-tapeside`** names the program it refuses.
+- **`tools/c64model.py`** refused a module's share in phase 2 that
+  SlopLoad 64 finds a coding for, and could put 100% before the last
+  block.
+- **`tools/build.py`** built a module with a main part at `$8000` and a
+  screen below `$C000` in the wrong order a bank lower.
+- **`tools/tmpsrc.py`** left a product inside brackets, a label that
+  starts with a digit after `@` and an `incasm` in what it wrote.
+- `petscii.py`, `deckmodel.py`, `sidstrip.py`, `asm6502.py` and
+  `prglm.py` say in a line what they can't do, where they ignored an
+  option, called a `.slm` a crash, or stopped with a traceback.
+
+**Tests**
+
+- New: `tests/swapcheck.py`, `tests/roundcheck.py`, `tests/msgcheck.py`
+  and `levelcheck.py --case screen` look at every frame; seventeen cases
+  for the C64 tools in `tests/emucheck.py`, one with a player that can't
+  be stopped; the modules' rules (`rulescheck.py`); 27 more cases in the
+  suite.
+- Put right: four tests that went by something other than what they test.
+  `mixcheck.py` took a byte of the KERNAL's for the module's once that was
+  gone; `lanelag.py` held NTSC to PAL's limit; `crossyrules.py` failed when
+  chance made no two rivers side by side (`rulescheck.py` looks at that rule
+  over 620 lanes now); and `deckcheck.py` could begin its late tape in data
+  that looks like a pilot, which DECK-CHECK then takes for the loader's own.
+
 ## 1.0-rc26 (2026-12-29)
 
 Nine faults ChatGPT's review of 1.0-rc25 found. Two of them could load a
